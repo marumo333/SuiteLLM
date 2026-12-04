@@ -1,0 +1,350 @@
+{
+ "source": "nanoquant-work/llamacpp-conv/release/records/kernel-check.json",
+ "llamaCppCommit": "8d60873dfb8619f2b5ed31adfbab07cccb40db5c+llama.cpp-nq.diff",
+ "llamaCppUpstream": "8d60873dfb8619f2b5ed31adfbab07cccb40db5c",
+ "llamaCppDiffSha256": "fe76cc223fdaf95c7c6c2cd59a516b24cc76e93522981032681eb30c1d3fe7a5",
+ "tolerance": 0.01,
+ "documentIndex": 0,
+ "document": "wikitext-2-raw-v1 test, document 0 (1,327 tokens, parent tokenizer, no BOS)",
+ "device": "RTX 5060 Ti 16 GB, ngl 99 + cpu-moe, MoE cache 4096 MiB",
+ "referenceMode": "q8+w8+a8",
+ "prefillMaxAbsLogprobDelta": 0.9044282191837087,
+ "decodeMaxAbsLogprobDelta": 0.7043454148376096,
+ "withinTolerance": false,
+ "note": "The reference is the PyTorch factor product of the pack with fp32 activations. (a) fp32: no rounding; (b) fp32+w8: non-expert weights rounded to Q8_0 as the GGUF; (c) q8+w8+a8: (b) plus 8-bit activations before each Q8_0/Q1_0 matmul, as llama.cpp computes. bf16 alone already differs from (a) by more than 0.01.",
+ "referenceInternal": {
+  "meanNll": {
+   "fp32": 2.113577718077181,
+   "fp32+w8": 2.1193210501140443,
+   "q8+w8+a8": 2.1157480896369902,
+   "q8": 2.1130977690633608,
+   "bf16": 2.114868342538698
+  },
+  "maxAbsVsFp32": {
+   "fp32+w8": 1.26331811496555,
+   "q8+w8+a8": 1.200827209975838,
+   "q8": 0.5200416234975194,
+   "bf16": 0.6316092012452756
+  },
+  "meanAbsVsFp32": {
+   "fp32+w8": 0.03806329475227224,
+   "q8+w8+a8": 0.04458948320755435,
+   "q8": 0.02396286712031219,
+   "bf16": 0.02364793398484243
+  }
+ },
+ "byDevice": {
+  "cpu": {
+   "device": "WSL2 Ubuntu 24.04, CPU only (build-cpu), 12 threads",
+   "timing": {
+    "tokens": 1327,
+    "threads": 12,
+    "nGpuLayers": 0,
+    "mmap": 0,
+    "cpuMoe": 0,
+    "moeCacheMib": 0,
+    "loadSeconds": 257.414,
+    "prefillSeconds": 106.69,
+    "prefillTokPerSec": 12.438,
+    "decodeSeconds": 442.384,
+    "decodeTokPerSec": 2.997
+   },
+   "vs": {
+    "fp32": {
+     "prefill": {
+      "maxAbs": 1.3539378965197804,
+      "meanAbs": 0.046353660798502186,
+      "deltaMeanNll": 0.0025100851135584357
+     },
+     "decode": {
+      "maxAbs": 1.696289714227314,
+      "meanAbs": 0.047529129279940435,
+      "deltaMeanNll": 0.008733803699786158
+     }
+    },
+    "fp32+w8": {
+     "prefill": {
+      "maxAbs": 0.699657386612663,
+      "meanAbs": 0.03724265604735416,
+      "deltaMeanNll": -0.0032332469233056216
+     },
+     "decode": {
+      "maxAbs": 0.8430774981127329,
+      "meanAbs": 0.03550940707226324,
+      "deltaMeanNll": 0.0029904716629221006
+     }
+    },
+    "q8+w8+a8": {
+     "prefill": {
+      "maxAbs": 1.01794225839485,
+      "meanAbs": 0.03873328679474203,
+      "deltaMeanNll": 0.0003397135537488438
+     },
+     "decode": {
+      "maxAbs": 1.1879215405194388,
+      "meanAbs": 0.03950208929817046,
+      "deltaMeanNll": 0.006563432139976566
+     }
+    },
+    "q8": {
+     "prefill": {
+      "maxAbs": 1.6415464289017612,
+      "meanAbs": 0.04427230816414754,
+      "deltaMeanNll": 0.002990034127378305
+     },
+     "decode": {
+      "maxAbs": 1.6409187902360163,
+      "meanAbs": 0.04797217708226687,
+      "deltaMeanNll": 0.009213752713606027
+     }
+    },
+    "bf16": {
+     "prefill": {
+      "maxAbs": 1.5164450663876918,
+      "meanAbs": 0.04841362871963936,
+      "deltaMeanNll": 0.0012194606520408158
+     },
+     "decode": {
+      "maxAbs": 1.7524863679837726,
+      "meanAbs": 0.05077823368159089,
+      "deltaMeanNll": 0.007443179238268538
+     }
+    }
+   }
+  },
+  "cuda-cpu-moe": {
+   "device": "RTX 5060 Ti 16 GB, ngl 99 + cpu-moe, no MoE cache",
+   "timing": {
+    "tokens": 1327,
+    "threads": 12,
+    "nGpuLayers": 99,
+    "mmap": 0,
+    "cpuMoe": 1,
+    "moeCacheMib": 0,
+    "loadSeconds": 287.212,
+    "prefillSeconds": 25.323,
+    "prefillTokPerSec": 52.403,
+    "decodeSeconds": 157.902,
+    "decodeTokPerSec": 8.398
+   },
+   "vs": {
+    "fp32": {
+     "prefill": {
+      "maxAbs": 1.4837970276562356,
+      "meanAbs": 0.04904238228660525,
+      "deltaMeanNll": 0.006742466007883419
+     },
+     "decode": {
+      "maxAbs": 1.190878468831043,
+      "meanAbs": 0.04399944403489865,
+      "deltaMeanNll": 0.00562067097279062
+     }
+    },
+    "fp32+w8": {
+     "prefill": {
+      "maxAbs": 0.878996438212267,
+      "meanAbs": 0.037635123928121864,
+      "deltaMeanNll": 0.0009991339710193614
+     },
+     "decode": {
+      "maxAbs": 0.6636794394717906,
+      "meanAbs": 0.03450781402294552,
+      "deltaMeanNll": -0.00012266106407343713
+     }
+    },
+    "q8+w8+a8": {
+     "prefill": {
+      "maxAbs": 0.9044282191837087,
+      "meanAbs": 0.04320011717089146,
+      "deltaMeanNll": 0.004572094448073827
+     },
+     "decode": {
+      "maxAbs": 0.9576743318811562,
+      "meanAbs": 0.04010091211952636,
+      "deltaMeanNll": 0.0034502994129810283
+     }
+    },
+    "q8": {
+     "prefill": {
+      "maxAbs": 1.5844391087616527,
+      "meanAbs": 0.04928680526121809,
+      "deltaMeanNll": 0.007222415021703288
+     },
+     "decode": {
+      "maxAbs": 1.4694331756465857,
+      "meanAbs": 0.04250142687758888,
+      "deltaMeanNll": 0.006100619986610489
+     }
+    },
+    "bf16": {
+     "prefill": {
+      "maxAbs": 1.6028108468828286,
+      "meanAbs": 0.051932693566228906,
+      "deltaMeanNll": 0.005451841546365799
+     },
+     "decode": {
+      "maxAbs": 1.5016672641035438,
+      "meanAbs": 0.04745940026851993,
+      "deltaMeanNll": 0.004330046511273
+     }
+    }
+   }
+  },
+  "cuda-cpu-moe-cache4096": {
+   "device": "RTX 5060 Ti 16 GB, ngl 99 + cpu-moe, MoE cache 4096 MiB",
+   "timing": {
+    "tokens": 1327,
+    "threads": 12,
+    "nGpuLayers": 99,
+    "mmap": 0,
+    "cpuMoe": 1,
+    "moeCacheMib": 4096,
+    "loadSeconds": 286.031,
+    "prefillSeconds": 17.874,
+    "prefillTokPerSec": 74.241,
+    "decodeSeconds": 145.367,
+    "decodeTokPerSec": 9.122
+   },
+   "vs": {
+    "fp32": {
+     "prefill": {
+      "maxAbs": 1.4837970276562356,
+      "meanAbs": 0.04904238228660525,
+      "deltaMeanNll": 0.006742466007883419
+     },
+     "decode": {
+      "maxAbs": 1.0805969907253932,
+      "meanAbs": 0.04518338752342551,
+      "deltaMeanNll": 0.00395299118997805
+     }
+    },
+    "fp32+w8": {
+     "prefill": {
+      "maxAbs": 0.878996438212267,
+      "meanAbs": 0.037635123928121864,
+      "deltaMeanNll": 0.0009991339710193614
+     },
+     "decode": {
+      "maxAbs": 0.97870747739222,
+      "meanAbs": 0.03482951005363683,
+      "deltaMeanNll": -0.0017903408468860071
+     }
+    },
+    "q8+w8+a8": {
+     "prefill": {
+      "maxAbs": 0.9044282191837087,
+      "meanAbs": 0.04320011717089146,
+      "deltaMeanNll": 0.004572094448073827
+     },
+     "decode": {
+      "maxAbs": 0.7043454148376096,
+      "meanAbs": 0.03616297792224171,
+      "deltaMeanNll": 0.0017826196301684583
+     }
+    },
+    "q8": {
+     "prefill": {
+      "maxAbs": 1.5844391087616527,
+      "meanAbs": 0.04928680526121809,
+      "deltaMeanNll": 0.007222415021703288
+     },
+     "decode": {
+      "maxAbs": 1.1606079722103857,
+      "meanAbs": 0.044225757556015086,
+      "deltaMeanNll": 0.004432940203797919
+     }
+    },
+    "bf16": {
+     "prefill": {
+      "maxAbs": 1.6028108468828286,
+      "meanAbs": 0.051932693566228906,
+      "deltaMeanNll": 0.005451841546365799
+     },
+     "decode": {
+      "maxAbs": 1.270275879615788,
+      "meanAbs": 0.04736145273111083,
+      "deltaMeanNll": 0.00266236672846043
+     }
+    }
+   }
+  },
+  "a100": {
+   "device": "Modal A100 80 GB, all layers on GPU",
+   "timing": {
+    "tokens": 1327,
+    "threads": 8,
+    "nGpuLayers": 99,
+    "mmap": 0,
+    "cpuMoe": 0,
+    "moeCacheMib": 0,
+    "loadSeconds": 64.628,
+    "prefillSeconds": 2.068,
+    "prefillTokPerSec": 641.663,
+    "decodeSeconds": 29.041,
+    "decodeTokPerSec": 45.66
+   },
+   "vs": {
+    "fp32": {
+     "prefill": {
+      "maxAbs": 1.7059331967636417,
+      "meanAbs": 0.050155445925250515,
+      "deltaMeanNll": -0.002025645421034117
+     },
+     "decode": {
+      "maxAbs": 1.2187484279069825,
+      "meanAbs": 0.046837430543544285,
+      "deltaMeanNll": 0.00019598793427189065
+     }
+    },
+    "fp32+w8": {
+     "prefill": {
+      "maxAbs": 1.6308945224083446,
+      "meanAbs": 0.04917302495647291,
+      "deltaMeanNll": -0.007768977457898174
+     },
+     "decode": {
+      "maxAbs": 0.8886241367662313,
+      "meanAbs": 0.03686941022818134,
+      "deltaMeanNll": -0.005547344102592167
+     }
+    },
+    "q8+w8+a8": {
+     "prefill": {
+      "maxAbs": 1.8579214526797454,
+      "meanAbs": 0.052015430719107816,
+      "deltaMeanNll": -0.004196016980843709
+     },
+     "decode": {
+      "maxAbs": 0.9414478119776835,
+      "meanAbs": 0.0387968704728286,
+      "deltaMeanNll": -0.001974383625537701
+     }
+    },
+    "q8": {
+     "prefill": {
+      "maxAbs": 1.9935417291456226,
+      "meanAbs": 0.05009422250791581,
+      "deltaMeanNll": -0.0015456964072142476
+     },
+     "decode": {
+      "maxAbs": 1.451992868197542,
+      "meanAbs": 0.045234039518268834,
+      "deltaMeanNll": 0.0006759369480917599
+     }
+    },
+    "bf16": {
+     "prefill": {
+      "maxAbs": 1.8684403666315532,
+      "meanAbs": 0.05088733359137085,
+      "deltaMeanNll": -0.0033162698825517367
+     },
+     "decode": {
+      "maxAbs": 1.3268915056834727,
+      "meanAbs": 0.04828344967353038,
+      "deltaMeanNll": -0.0010946365272457292
+     }
+    }
+   }
+  }
+ }
+}

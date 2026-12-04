@@ -1,0 +1,18 @@
+{
+  "general.name": "GLM-5.3-Flash-UNCENSORED-NanoQuant-1.04b",
+  "general.size_label": "288x10B",
+  "general.license": "mit",
+  "general.base_models": [
+    {
+      "name": "GLM 5.3 Flash UNCENSORED FP8",
+      "organization": "Dealignai",
+      "repo_url": "https://huggingface.co/dealignai/GLM-5.3-Flash-UNCENSORED-FP8"
+    },
+    {
+      "name": "GLM 5.3 Flash",
+      "organization": "Zai Org",
+      "repo_url": "https://huggingface.co/zai-org/GLM-5.3-Flash"
+    }
+  ],
+  "general.tags": ["abliterated", "uncensored", "crack", "glm", "moe", "nanoquant"]
+}
