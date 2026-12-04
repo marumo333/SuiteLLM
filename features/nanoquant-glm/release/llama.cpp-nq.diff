@@ -1,0 +1,884 @@
+diff --git a/nq/convert_nq.py b/nq/convert_nq.py
+new file mode 100644
+index 000000000..4565c79cb
+--- /dev/null
++++ b/nq/convert_nq.py
+@@ -0,0 +1,301 @@
++#!/usr/bin/env python3
++# NanoQuant: convert_hf_to_gguf.py for GLM-5.3-Flash (glm5-next), with the routed experts of the chosen layers
++# taken from the NanoQuant .nq files instead of the checkpoint.
++#
++# For each expert projection of a chosen layer it writes
++#   blk.N.ffn_{gate,up,down}_exps.weight  Q1_0 {n_in, rank, n_expert}     factor V, block scale 1
++#   blk.N.ffn_{gate,up,down}_exps.nq_u    Q1_0 {rank, n_out, n_expert}    factor U, block scale |s1| of the row
++#   blk.N.ffn_{gate,up,down}_exps.nq_s2   F16  {n_in, 1, n_expert}        |s2|
++# so that W = diag(s1) U V diag(s2) (see llama_model::nq_factor and llm_graph_context::build_lora_mm_id).
++#
++# .nq (pack-desktop.py write_factor): "<4i" rows, cols, rank, milli; U signs rows x rank and V signs rank x cols,
++# row-major, np.packbits(bitorder="little"), bit 1 = -1; s1 fp16 x rows; s2 fp16 x cols.
++# Q1_0 (ggml-common.h): 128 elements per block, { ggml_half d; uint8_t qs[16]; }, bit j%8 of qs[j/8], 1 = +d.
++#
++# usage (the NanoQuant options come first, the rest goes to convert_hf_to_gguf.py):
++#   python convert_nq.py --nq-tensors <pack>/tensors [--nq-layers all|3,4] [--yes] <model dir> --outtype bf16 --no-mtp --outfile x.gguf
++#     without --yes it only prints the plan (disk, shards, .nq check) and exits
++#     metadata (name, base models, tags, size label) can be set with convert_hf_to_gguf.py --metadata <json>;
++#     --nq-file-type q1_0 writes general.file_type = MOSTLY_Q1_0
++#   python convert_nq.py --nq-tensors <pack>/tensors --nq-selftest 3 --nq-selftest-experts 8 --outfile small.gguf
++#     writes the factors of a few experts of one layer to a small GGUF, reads it back and compares the bytes
++import argparse
++import json
++import shutil
++import struct
++import sys
++from pathlib import Path
++
++import numpy as np
++
++ROOT = Path(__file__).resolve().parent.parent
++sys.path.insert(0, str(ROOT / "gguf-py"))
++import gguf  # noqa: E402
++
++QK = 128
++BLOCK = 2 + QK // 8
++PROJ_TO_TENSOR = {"gate_proj": "ffn_gate_exps", "up_proj": "ffn_up_exps", "down_proj": "ffn_down_exps"}
++N_LAYERS = 45
++N_DENSE = 3
++N_EXPERTS = 288
++OUTTYPE = "auto"
++
++
++def q1_0_rows(bits: np.ndarray, n_rows: int, row_len: int, scales: np.ndarray) -> np.ndarray:
++    per_row = row_len // QK
++    qs = np.bitwise_not(bits.reshape(n_rows * per_row, QK // 8))  # .nq: 1 = -1, Q1_0: 1 = +d
++    out = np.empty((n_rows * per_row, BLOCK), dtype=np.uint8)
++    out[:, 0:2] = np.repeat(scales.astype(np.float16), per_row).view(np.uint8).reshape(-1, 2)
++    out[:, 2:] = qs
++    return out.reshape(n_rows, per_row * BLOCK)
++
++
++def nq_path(root: Path, layer: int, expert: int, proj: str) -> Path:
++    return root / f"model.language_model.layers.{layer}.mlp.experts.{expert}.{proj}.weight.nq"
++
++
++def nq_header(path: Path):
++    with path.open("rb") as f:
++        rows, cols, rank, milli = struct.unpack("<4i", f.read(16))
++    expect = 16 + rows * rank // 8 + rank * cols // 8 + rows * 2 + cols * 2
++    return rows, cols, rank, milli, expect
++
++
++def read_nq(path: Path):
++    blob = path.read_bytes()
++    rows, cols, rank, _milli = struct.unpack_from("<4i", blob, 0)
++    if rank % QK or cols % QK:
++        raise ValueError(f"{path.name}: rank {rank} and cols {cols} must be multiples of {QK}")
++    nu, nv = rows * rank // 8, rank * cols // 8
++    off = 16
++    u = np.frombuffer(blob, np.uint8, nu, off); off += nu
++    v = np.frombuffer(blob, np.uint8, nv, off); off += nv
++    s1 = np.abs(np.frombuffer(blob, np.float16, rows, off)); off += rows * 2
++    s2 = np.abs(np.frombuffer(blob, np.float16, cols, off)); off += cols * 2
++    if off != len(blob):
++        raise ValueError(f"{path.name}: length {len(blob)} != {off}")
++    return q1_0_rows(u, rows, rank, s1), q1_0_rows(v, rank, cols, np.ones(rank, np.float16)), s2.astype(np.float16)
++
++
++def layer_factors(root: Path, layer: int, proj: str, experts: range):
++    us, vs, s2s = [], [], []
++    for xid in experts:
++        u, v, s2 = read_nq(nq_path(root, layer, xid, proj))
++        us.append(u); vs.append(v); s2s.append(s2[None, :])
++    # numpy shapes (n_exp, rank, bytes), (n_exp, n_out, bytes), (n_exp, 1, n_in)
++    return np.stack(vs), np.stack(us), np.stack(s2s)
++
++
++_LAST = {"key": None, "value": None}
++
++
++def _factors_once(root: Path, layer: int, proj: str, experts: range):
++    """the writer asks for V, U and s2 of one projection one after another: build them once, keep only the last one"""
++    key = (str(root), layer, proj, experts.start, experts.stop)
++    if _LAST["key"] != key:
++        _LAST["value"] = None
++        _LAST["value"] = layer_factors(root, layer, proj, experts)
++        _LAST["key"] = key
++    return _LAST["value"]
++
++
++def add_layer(writer, root: Path, layer: int, experts: range):
++    """adds the factors as lazy tensors: the .nq files are read when the writer writes the tensor,
++    so the 44 GB of factors are never held in memory at once"""
++    from gguf.lazy import LazyNumpyTensor
++
++    rows_cols = {}
++    for proj in PROJ_TO_TENSOR:
++        rows, cols, rank, _m, _e = nq_header(nq_path(root, layer, experts.start, proj))
++        rows_cols[proj] = (rows, cols, rank)
++    n = len(experts)
++    for proj, tname in PROJ_TO_TENSOR.items():
++        rows, cols, rank = rows_cols[proj]
++        base = f"blk.{layer}.{tname}"
++        shapes = {
++            0: ((n, rank, cols // QK * BLOCK), np.uint8),   # V
++            1: ((n, rows, rank // QK * BLOCK), np.uint8),   # U
++            2: ((n, 1, cols), np.float16),                  # s2
++        }
++        lazies = []
++        for idx in range(3):
++            shape, dtype = shapes[idx]
++            meta = LazyNumpyTensor.meta_with_dtype_and_shape(dtype, shape)
++            fn = (lambda idx=idx, proj=proj: _factors_once(root, layer, proj, experts)[idx])
++            lazies.append(LazyNumpyTensor(meta=meta, func=fn))
++        writer.add_tensor(base + ".weight", lazies[0], raw_dtype=gguf.GGMLQuantizationType.Q1_0)
++        writer.add_tensor(base + ".nq_u", lazies[1], raw_dtype=gguf.GGMLQuantizationType.Q1_0)
++        writer.add_tensor(base + ".nq_s2", lazies[2], raw_dtype=gguf.GGMLQuantizationType.F16)
++
++
++def parse_layers(spec: str):
++    if spec == "all":
++        return list(range(N_DENSE, N_LAYERS))
++    return [int(x) for x in spec.split(",")]
++
++
++def plan(nq_root: Path, layers, model_dir: Path, outfile: Path):
++    """Prints what the conversion reads and writes; returns False if a .nq file is missing or bad, or space is short."""
++    ok = True
++    expert_bytes = 0
++    bad = []
++    for layer in layers:
++        for xid in range(N_EXPERTS):
++            for proj in PROJ_TO_TENSOR:
++                p = nq_path(nq_root, layer, xid, proj)
++                if not p.exists():
++                    bad.append(f"missing {p.name}")
++                    continue
++                rows, cols, rank, _m, expect = nq_header(p)
++                if p.stat().st_size != expect or rank % QK or cols % QK:
++                    bad.append(f"bad {p.name}")
++                    continue
++                expert_bytes += rows * rank // QK * BLOCK + rank * cols // QK * BLOCK + cols * 2
++    if bad:
++        ok = False
++    index = json.loads((model_dir / "model.safetensors.index.json").read_text(encoding="utf-8"))
++    shards = sorted(set(index["weight_map"].values()))
++    shard_bytes = sum((model_dir / s).stat().st_size for s in shards)
++    # non-expert tensors as BF16 (2D and more) and F32 (1D), from the shard headers (see nonexpert_bytes.py)
++    non_expert = 0
++    for s in shards:
++        with (model_dir / s).open("rb") as f:
++            n = struct.unpack("<Q", f.read(8))[0]
++            head = json.loads(f.read(n))
++        head.pop("__metadata__", None)
++        for key, meta in head.items():
++            if not key.startswith(("model.language_model.", "lm_head.")) or ".mlp.experts." in key:
++                continue
++            if key.startswith("model.language_model.layers.") and int(key.split(".")[3]) >= N_LAYERS:
++                continue  # the MTP layer, --no-mtp
++            if key.endswith(("weight_scale_inv", ".weight_scale")):
++                continue
++            numel = int(np.prod(meta["shape"]))
++            f32_2d = (key.endswith("mlp.gate.weight") or "conv1d" in key or "weights_proj" in key
++                      or ".hc_" in key or "index_kpool_compress" in key)
++            if len(meta["shape"]) < 2 or f32_2d:
++                non_expert += numel * 4
++            elif OUTTYPE == "q8_0" and meta["shape"][-1] % 32 == 0:
++                non_expert += numel * 34 // 32
++            else:
++                non_expert += numel * 2
++    dense_layers = [l for l in range(N_DENSE, N_LAYERS) if l not in layers]
++    dense_bytes = len(dense_layers) * N_EXPERTS * 3 * 4096 * 2048 * 2
++    out_dir = outfile.parent if outfile.parent.exists() else Path(".")
++    free = shutil.disk_usage(out_dir).free
++    # a WSL ext4 output reports the virtual disk; its file grows on the Windows drive that holds it (C: here)
++    if str(outfile).startswith(("\\\\wsl", "//wsl")) or str(outfile).startswith("/home"):
++        host = Path("C:\\") if sys.platform == "win32" else Path("/mnt/c")
++        if host.exists():
++            free = min(free, shutil.disk_usage(host).free)
++    total = expert_bytes + non_expert + dense_bytes
++    print(json.dumps({
++        "nqLayers": layers,
++        "denseExpertLayers": dense_layers,
++        "nqFilesBad": bad[:10],
++        "nqFilesBadCount": len(bad),
++        "expertBytes": expert_bytes,
++        "outtype": OUTTYPE,
++        "nonExpertBytesEstimate": non_expert,
++        "denseExpertBytesBf16Estimate": dense_bytes,
++        "totalBytesEstimate": total,
++        "outfile": str(outfile),
++        "outFree": free,
++        "shards": len(shards),
++        "shardBytes": shard_bytes,
++    }, indent=1))
++    # keep 10 GiB free on the drive after writing
++    if total + 10 * 1024**3 > free:
++        print("not enough free space at the output (10 GiB must stay free)")
++        ok = False
++    return ok
++
++
++def selftest(nq_root: Path, layer: int, n_exp: int, outfile: Path):
++    experts = range(n_exp)
++    writer = gguf.GGUFWriter(str(outfile), "glm5-next")
++    add_layer(writer, nq_root, layer, experts)
++    writer.write_header_to_file()
++    writer.write_kv_data_to_file()
++    writer.write_tensors_to_file()
++    writer.close()
++    reader = gguf.GGUFReader(str(outfile))
++    got = {t.name: t for t in reader.tensors}
++    result = {"file": str(outfile), "bytes": outfile.stat().st_size, "tensors": {}}
++    for proj, tname in PROJ_TO_TENSOR.items():
++        v, u, s2 = layer_factors(nq_root, layer, proj, experts)
++        base = f"blk.{layer}.{tname}"
++        for suffix, ref, qtype in ((".weight", v, "Q1_0"), (".nq_u", u, "Q1_0"), (".nq_s2", s2, "F16")):
++            t = got[base + suffix]
++            same = np.asarray(t.data).tobytes() == ref.tobytes()
++            result["tensors"][base + suffix] = {"type": t.tensor_type.name, "ne": [int(x) for x in t.shape],
++                                                "expectType": qtype, "sameBytes": same}
++    print(json.dumps(result, indent=1))
++    return all(v["sameBytes"] and v["type"] == v["expectType"] for v in result["tensors"].values())
++
++
++def main():
++    ap = argparse.ArgumentParser(add_help=False)
++    ap.add_argument("--nq-tensors", required=True)
++    ap.add_argument("--nq-layers", default="all")
++    ap.add_argument("--nq-selftest", type=int, default=-1)
++    ap.add_argument("--nq-selftest-experts", type=int, default=8)
++    ap.add_argument("--yes", action="store_true")
++    # general.file_type: the --outtype of the other tensors (q8_0 -> 7) by default; "q1_0" writes MOSTLY_Q1_0 (40),
++    # since most of the bytes are the Q1_0 factors. The tensor types do not change.
++    ap.add_argument("--nq-file-type", choices=["outtype", "q1_0"], default="outtype")
++    own, rest = ap.parse_known_args()
++    nq_root = Path(own.nq_tensors)
++    outfile = Path(rest[rest.index("--outfile") + 1]) if "--outfile" in rest else None
++    global OUTTYPE
++    OUTTYPE = rest[rest.index("--outtype") + 1] if "--outtype" in rest else "auto"
++    if outfile is None:
++        raise SystemExit("--outfile is required")
++
++    if own.nq_selftest >= 0:
++        sys.exit(0 if selftest(nq_root, own.nq_selftest, own.nq_selftest_experts, outfile) else 1)
++
++    layers = parse_layers(own.nq_layers)
++    dirs = [a for a in rest if not a.startswith("-") and Path(a).is_dir()]
++    if not dirs:
++        raise SystemExit("the model directory is required")
++    model_dir = Path(dirs[0])
++    if "--no-mtp" not in rest:
++        raise SystemExit("--no-mtp is required (the MTP layer is not packed)")
++    if not plan(nq_root, layers, model_dir, outfile):
++        raise SystemExit("plan check failed")
++    if not own.yes:
++        print("plan only; add --yes to convert")
++        return
++
++    sys.path.insert(0, str(ROOT))
++    import convert_hf_to_gguf  # noqa: E402
++    from conversion.glm import Glm5NextModel  # noqa: E402
++
++    orig_modify = Glm5NextModel.modify_tensors
++    seen: dict[int, int] = {}
++
++    def modify_tensors(self, data_torch, name, bid):
++        if ".mlp.experts." in name and bid is not None and bid < self.hparams["num_hidden_layers"] and bid in layers:
++            n_experts = self.hparams["n_routed_experts"]
++            seen[bid] = seen.get(bid, 0) + 1  # the checkpoint tensor is lazy and is not read
++            if seen[bid] < n_experts * 3:
++                return
++            add_layer(self.gguf_writer, nq_root, bid, range(n_experts))
++            return
++        yield from orig_modify(self, data_torch, name, bid)
++
++    Glm5NextModel.modify_tensors = modify_tensors
++    if own.nq_file_type == "q1_0":
++        orig_add_file_type = gguf.GGUFWriter.add_file_type
++
++        def add_file_type(self, ftype):
++            orig_add_file_type(self, gguf.LlamaFileType.MOSTLY_Q1_0)
++
++        gguf.GGUFWriter.add_file_type = add_file_type
++    sys.argv = [sys.argv[0]] + rest
++    convert_hf_to_gguf.main()
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/nq/nq-factor-cache-case.cpp b/nq/nq-factor-cache-case.cpp
+new file mode 100755
+index 000000000..e9a028895
+--- /dev/null
++++ b/nq/nq-factor-cache-case.cpp
+@@ -0,0 +1,95 @@
++// NanoQuant factor check with MoE-cache-like inputs, on the ggml CPU backend.
++// The same ops as the NanoQuant branch of llm_graph_context::build_lora_mm_id:
++//   direct: rows and matmul ids are the expert ids
++//   cached: factors in banks (slot order, with a zero slot), rows and matmul ids are the slots
++//   misses: host factors, s2 rows by the expert ids, matmul ids are the expert id for a miss and -1 for a hit
++// checks that cached + misses == direct (exactly, as both compute the same dot products).
++// usage: nq-factor-cache-case <case.bin> [n_threads]
++#include "ggml.h"
++#include "ggml-cpu.h"
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++static ggml_tensor * nq_mm(ggml_context * ctx, ggml_tensor * v, ggml_tensor * u, ggml_tensor * s2_3d,
++                           ggml_tensor * cur, ggml_tensor * row_ids, ggml_tensor * mm_ids) {
++    ggml_tensor * s2_2d = ggml_reshape_2d(ctx, s2_3d, s2_3d->ne[0], s2_3d->ne[2]);
++    ggml_tensor * ids_flat = ggml_reshape_1d(ctx, ggml_cont(ctx, row_ids), ggml_nelements(row_ids));
++    ggml_tensor * s2 = ggml_get_rows(ctx, s2_2d, ids_flat);
++    s2 = ggml_reshape_3d(ctx, s2, s2->ne[0], row_ids->ne[0], row_ids->ne[1]);
++    ggml_tensor * x = ggml_mul(ctx, s2, cur);
++    ggml_tensor * h = ggml_mul_mat_id(ctx, v, x, mm_ids);
++    return ggml_mul_mat_id(ctx, u, h, mm_ids);
++}
++
++int main(int argc, char ** argv) {
++    if (argc < 2) { fprintf(stderr, "usage: %s case.bin [n_threads]\n", argv[0]); return 1; }
++    const int n_threads = argc > 2 ? atoi(argv[2]) : 4;
++    FILE * f = fopen(argv[1], "rb");
++    if (!f) { perror("open"); return 1; }
++    int32_t h[6];
++    if (fread(h, sizeof(h), 1, f) != 1) return 1;
++    const int64_t n_in = h[0], rank = h[1], n_out = h[2], n_exp = h[3], n_used = h[4], n_tok = h[5];
++
++    ggml_init_params ip = { (size_t) 1024*1024*1024, nullptr, false };
++    ggml_context * ctx = ggml_init(ip);
++    ggml_tensor * v   = ggml_new_tensor_3d(ctx, GGML_TYPE_Q1_0, n_in, rank, n_exp);
++    ggml_tensor * u   = ggml_new_tensor_3d(ctx, GGML_TYPE_Q1_0, rank, n_out, n_exp);
++    ggml_tensor * s2  = ggml_new_tensor_3d(ctx, GGML_TYPE_F16, n_in, 1, n_exp);
++    ggml_tensor * cur = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_in, 1, n_tok);
++    ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tok);
++    auto rd = [&](ggml_tensor * t) { if (fread(t->data, 1, ggml_nbytes(t), f) != ggml_nbytes(t)) { fprintf(stderr, "short read\n"); exit(1); } };
++    rd(v); rd(u); rd(s2); rd(cur); rd(ids);
++    fclose(f);
++
++    // the cache holds the odd experts, in reverse order; slot n_cached is the zero slot
++    std::vector<int32_t> cached_experts;
++    for (int64_t e = n_exp - 1; e >= 0; --e) if (e % 2 == 1) cached_experts.push_back((int32_t) e);
++    const int64_t n_cached = (int64_t) cached_experts.size();
++    std::vector<int32_t> slot_of(n_exp, -1);
++    for (int64_t s = 0; s < n_cached; ++s) slot_of[cached_experts[s]] = (int32_t) s;
++
++    ggml_tensor * vb = ggml_new_tensor_3d(ctx, v->type,  v->ne[0],  v->ne[1],  n_cached + 1);
++    ggml_tensor * ub = ggml_new_tensor_3d(ctx, u->type,  u->ne[0],  u->ne[1],  n_cached + 1);
++    ggml_tensor * sb = ggml_new_tensor_3d(ctx, s2->type, s2->ne[0], s2->ne[1], n_cached + 1);
++    for (ggml_tensor * b : { vb, ub, sb }) memset(b->data, 0, ggml_nbytes(b));
++    for (int64_t s = 0; s < n_cached; ++s) {
++        const int32_t e = cached_experts[s];
++        memcpy((char *) vb->data + s*vb->nb[2], (char *) v->data  + e*v->nb[2],  v->nb[2]);
++        memcpy((char *) ub->data + s*ub->nb[2], (char *) u->data  + e*u->nb[2],  u->nb[2]);
++        memcpy((char *) sb->data + s*sb->nb[2], (char *) s2->data + e*s2->nb[2], s2->nb[2]);
++    }
++    ggml_tensor * slots   = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tok);
++    ggml_tensor * cpu_ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tok);
++    int n_hit = 0, n_miss = 0;
++    for (int64_t i = 0; i < n_used*n_tok; ++i) {
++        const int32_t e = ((int32_t *) ids->data)[i];
++        const bool hit = slot_of[e] >= 0;
++        ((int32_t *) slots->data)[i]   = hit ? slot_of[e] : (int32_t) n_cached; // a miss reads the zero slot
++        ((int32_t *) cpu_ids->data)[i] = hit ? -1 : e;
++        (hit ? n_hit : n_miss)++;
++    }
++
++    ggml_tensor * y_direct = nq_mm(ctx, v,  u,  s2, cur, ids,   ids);
++    ggml_tensor * y_cached = nq_mm(ctx, vb, ub, sb, cur, slots, slots);
++    ggml_tensor * y_miss   = nq_mm(ctx, v,  u,  s2, cur, ids,   cpu_ids);
++    ggml_tensor * y_sum    = ggml_add(ctx, y_cached, y_miss);
++
++    ggml_cgraph * gf = ggml_new_graph(ctx);
++    ggml_build_forward_expand(gf, y_direct);
++    ggml_build_forward_expand(gf, y_sum);
++    if (ggml_graph_compute_with_ctx(ctx, gf, n_threads) != GGML_STATUS_SUCCESS) { fprintf(stderr, "compute failed\n"); return 1; }
++
++    double max_abs = 0.0, max_ref = 0.0;
++    for (int64_t i = 0; i < ggml_nelements(y_direct); ++i) {
++        const double a = ((float *) y_direct->data)[i], b = ((float *) y_sum->data)[i];
++        max_abs = std::fmax(max_abs, std::fabs(a - b));
++        max_ref = std::fmax(max_ref, std::fabs(a));
++    }
++    printf("{\"hits\": %d, \"misses\": %d, \"maxAbsDiff\": %.9g, \"maxAbsRef\": %.6g}\n", n_hit, n_miss, max_abs, max_ref);
++    ggml_free(ctx);
++    return max_abs == 0.0 ? 0 : 2;
++}
+diff --git a/nq/nq-factor-case.cpp b/nq/nq-factor-case.cpp
+new file mode 100755
+index 000000000..aa108ff21
+--- /dev/null
++++ b/nq/nq-factor-case.cpp
+@@ -0,0 +1,57 @@
++// NanoQuant factor check: runs the same ops as llm_graph_context::build_lora_mm_id for an expert weight
++// with NanoQuant factors (get_rows s2 -> mul -> mul_mat_id V -> mul_mat_id U) on the ggml CPU backend.
++// usage: nq-factor-case <case.bin> <out.f32> [n_threads]
++#include "ggml.h"
++#include "ggml-cpu.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++int main(int argc, char ** argv) {
++    if (argc < 3) {
++        fprintf(stderr, "usage: %s case.bin out.f32 [n_threads]\n", argv[0]);
++        return 1;
++    }
++    const int n_threads = argc > 3 ? atoi(argv[3]) : 4;
++    FILE * f = fopen(argv[1], "rb");
++    if (!f) { perror("open"); return 1; }
++    int32_t h[6];
++    if (fread(h, sizeof(h), 1, f) != 1) { return 1; }
++    const int64_t n_in = h[0], rank = h[1], n_out = h[2], n_exp = h[3], n_used = h[4], n_tok = h[5];
++
++    ggml_init_params ip = { (size_t) 512*1024*1024, nullptr, false };
++    ggml_context * ctx = ggml_init(ip);
++
++    ggml_tensor * v   = ggml_new_tensor_3d(ctx, GGML_TYPE_Q1_0, n_in, rank, n_exp);
++    ggml_tensor * u   = ggml_new_tensor_3d(ctx, GGML_TYPE_Q1_0, rank, n_out, n_exp);
++    ggml_tensor * s2t = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, n_in, n_exp);
++    ggml_tensor * cur = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_in, 1, n_tok);
++    ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tok);
++
++    auto rd = [&](ggml_tensor * t) {
++        if (fread(t->data, 1, ggml_nbytes(t), f) != ggml_nbytes(t)) { fprintf(stderr, "short read %s\n", t->name); exit(1); }
++    };
++    rd(v); rd(u); rd(s2t); rd(cur); rd(ids);
++    fclose(f);
++
++    // same as the NanoQuant branch of build_lora_mm_id
++    ggml_tensor * ids_flat = ggml_reshape_1d(ctx, ggml_cont(ctx, ids), ggml_nelements(ids));
++    ggml_tensor * s2 = ggml_get_rows(ctx, s2t, ids_flat);
++    s2 = ggml_reshape_3d(ctx, s2, s2->ne[0], ids->ne[0], ids->ne[1]);
++    ggml_tensor * x = ggml_mul(ctx, s2, cur);
++    ggml_tensor * hh = ggml_mul_mat_id(ctx, v, x, ids);
++    ggml_tensor * y = ggml_mul_mat_id(ctx, u, hh, ids);
++
++    ggml_cgraph * gf = ggml_new_graph(ctx);
++    ggml_build_forward_expand(gf, y);
++    if (ggml_graph_compute_with_ctx(ctx, gf, n_threads) != GGML_STATUS_SUCCESS) { fprintf(stderr, "compute failed\n"); return 1; }
++
++    FILE * o = fopen(argv[2], "wb");
++    fwrite(y->data, 1, ggml_nbytes(y), o);
++    fclose(o);
++    printf("y ne = %lld %lld %lld, type %s\n", (long long) y->ne[0], (long long) y->ne[1], (long long) y->ne[2], ggml_type_name(y->type));
++    ggml_free(ctx);
++    return 0;
++}
+diff --git a/nq/nq-gguf-read.cpp b/nq/nq-gguf-read.cpp
+new file mode 100755
+index 000000000..84769b4de
+--- /dev/null
++++ b/nq/nq-gguf-read.cpp
+@@ -0,0 +1,16 @@
++// reads a GGUF with the ggml C reader and prints each tensor's type, shape and size
++#include "ggml.h"
++#include "gguf.h"
++#include <cstdio>
++int main(int argc, char ** argv) {
++    ggml_context * meta = nullptr;
++    gguf_init_params p = { true, &meta };
++    gguf_context * g = gguf_init_from_file(argv[1], p);
++    if (!g) { fprintf(stderr, "gguf_init_from_file failed\n"); return 1; }
++    for (int64_t i = 0; i < gguf_get_n_tensors(g); ++i) {
++        ggml_tensor * t = ggml_get_tensor(meta, gguf_get_tensor_name(g, i));
++        printf("%s %s %lld %lld %lld %zu\n", t->name, ggml_type_name(t->type), (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], ggml_nbytes(t));
++    }
++    gguf_free(g);
++    return 0;
++}
+diff --git a/nq/nq-logprob.cpp b/nq/nq-logprob.cpp
+new file mode 100755
+index 000000000..cf8bd46d2
+--- /dev/null
++++ b/nq/nq-logprob.cpp
+@@ -0,0 +1,222 @@
++// NanoQuant check: per-token log-probabilities of a token sequence, by prefill (one batch) and by decode (one token at a time).
++// The tokens come from the PyTorch side (int32 file), so both sides score the same ids.
++// usage: nq-logprob <model.gguf> <tokens.i32> <out prefix> [n_threads] [n_gpu_layers] [use_mmap] [cpu_moe] [moe_cache_mib] [decode] [n_ubatch]
++// writes <out prefix>.prefill.f64 and <out prefix>.decode.f64: logprob of token i+1 given tokens 0..i, i = 0..n-2
++// and <out prefix>.timing.json: load, prefill and decode seconds and tokens per second
++#include "llama.h"
++#include "ggml-cpu.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <vector>
++
++static double logprob_of(const float * logits, int n_vocab, int target) {
++    double mx = -INFINITY;
++    for (int i = 0; i < n_vocab; ++i) mx = logits[i] > mx ? logits[i] : mx;
++    double s = 0.0;
++    for (int i = 0; i < n_vocab; ++i) s += std::exp((double) logits[i] - mx);
++    return (double) logits[target] - mx - std::log(s);
++}
++
++static void write_f64(const std::string & path, const std::vector<double> & v) {
++    FILE * f = fopen(path.c_str(), "wb");
++    fwrite(v.data(), sizeof(double), v.size(), f);
++    fclose(f);
++}
++
++// prefill only: writes the mean over the hc streams of the layer outputs "l_out-N" for the layers in the list
++struct dump_state {
++    std::vector<int> layers;
++    std::string prefix;
++};
++
++static bool dump_cb(struct ggml_tensor * t, bool ask, void * user_data) {
++    auto * st = (dump_state *) user_data;
++    int il = -1;
++    int n_read = 0;
++    if (sscanf(t->name, "l_out-%d%n", &il, &n_read) != 1 || t->name[n_read] != '\0') {  // not the "(reshaped)" views
++        return ask ? false : true;
++    }
++    bool want = false;
++    for (int l : st->layers) want = want || l == il;
++    if (ask) {
++        return want;
++    }
++    if (!want || t->type != GGML_TYPE_F32) {
++        return true;
++    }
++    // [n_embd, hc, n_tokens] (contiguous after the layer), mean over hc
++    std::vector<float> buf(ggml_nelements(t));
++    ggml_backend_tensor_get(t, buf.data(), 0, ggml_nbytes(t));
++    const int64_t ne0 = t->ne[0], ne1 = t->ne[1], ne2 = t->ne[2];
++    std::vector<float> mean(ne0 * ne2, 0.0f);
++    for (int64_t k = 0; k < ne2; ++k)
++        for (int64_t h = 0; h < ne1; ++h)
++            for (int64_t i = 0; i < ne0; ++i)
++                mean[k * ne0 + i] += buf[(k * ne1 + h) * ne0 + i] / (float) ne1;
++    char name[64];
++    snprintf(name, sizeof(name), ".layer%02d.f32", il);
++    // one call per ubatch: append, and log the shape
++    fprintf(stderr, "dump %s ne=[%lld,%lld,%lld,%lld]\n", t->name, (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3]);
++    FILE * f = fopen((st->prefix + name).c_str(), "ab");
++    fwrite(mean.data(), sizeof(float), mean.size(), f);
++    fclose(f);
++    return true;
++}
++
++static double now_s() {
++    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++int main(int argc, char ** argv) {
++    if (argc < 4) {
++        fprintf(stderr, "usage: %s model.gguf tokens.i32 out_prefix [n_threads] [n_gpu_layers] [use_mmap] [cpu_moe] [moe_cache_mib] [decode] [n_ubatch]\n", argv[0]);
++        return 1;
++    }
++    const int  n_threads = argc > 4 ? atoi(argv[4]) : 4;
++    const int  n_gpu     = argc > 5 ? atoi(argv[5]) : 0;
++    const bool use_mmap  = argc > 6 ? atoi(argv[6]) != 0 : true;
++    const bool cpu_moe   = argc > 7 ? atoi(argv[7]) != 0 : false;
++    const long cache_mib = argc > 8 ? atol(argv[8]) : 0;
++    const bool do_decode = argc > 9 ? atoi(argv[9]) != 0 : true;
++    const int  n_ubatch  = argc > 10 ? atoi(argv[10]) : 0;
++    dump_state dump;
++    if (argc > 11 && argv[11][0] != '\0' && argv[11][0] != '-') {
++        for (const char * s = argv[11]; *s; ) {
++            dump.layers.push_back(atoi(s));
++            while (*s && *s != ',') ++s;
++            if (*s == ',') ++s;
++        }
++        dump.prefix = argv[3];
++    }
++
++    std::vector<llama_token> toks;
++    // "<name>.multi.i32": several sequences, each as int32 length then the ids; prefill only, one context per sequence,
++    // writes <out prefix>.multi.f64 with the logprobs of positions 1..len-1 of each sequence, one after another
++    std::vector<std::vector<llama_token>> multi;
++    {
++        FILE * f = fopen(argv[2], "rb");
++        if (!f) { perror("tokens"); return 1; }
++        int32_t t;
++        while (fread(&t, sizeof(t), 1, f) == 1) toks.push_back(t);
++        fclose(f);
++        const std::string tp = argv[2];
++        if (tp.size() > 10 && tp.compare(tp.size() - 10, 10, ".multi.i32") == 0) {
++            size_t i = 0;
++            while (i < toks.size()) {
++                const int32_t len = toks[i++];
++                multi.emplace_back(toks.begin() + i, toks.begin() + i + len);
++                i += len;
++            }
++            size_t mx = 0;
++            for (auto & s : multi) mx = std::max(mx, s.size());
++            toks.assign(toks.begin(), toks.begin() + mx);  // only to size the context
++        }
++    }
++    const int n = (int) toks.size();
++    const std::string p = argv[3];
++
++    llama_backend_init();
++    auto mp = llama_model_default_params();
++    mp.n_gpu_layers = n_gpu;
++    mp.load_mode = use_mmap ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
++    // --cpu-moe: the routed experts (and their NanoQuant factors, same name prefix) stay in host memory
++    static llama_model_tensor_buft_override overrides[2];
++    if (cpu_moe) {
++        overrides[0] = { "\\.ffn_(up|down|gate|gate_up)_(ch|)exps", ggml_backend_cpu_buffer_type() };
++        overrides[1] = { nullptr, nullptr };
++        mp.tensor_buft_overrides = overrides;
++    }
++    const double t0 = now_s();
++    llama_model * model = llama_model_load_from_file(argv[1], mp);
++    if (!model) { fprintf(stderr, "load failed\n"); return 1; }
++    const double t_load = now_s() - t0;
++    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
++
++    auto cp = llama_context_default_params();
++    cp.n_ctx = n + 8;
++    cp.n_batch = n;
++    cp.n_ubatch = n_ubatch > 0 ? n_ubatch : n;
++    cp.n_threads = n_threads;
++    cp.n_threads_batch = n_threads;
++    cp.moe_cache_size = (size_t) cache_mib * 1024 * 1024;
++
++    std::vector<double> pre(n - 1), dec(n - 1);
++    double t_pre = 0.0, t_dec = 0.0;
++
++    if (!multi.empty()) {
++        std::vector<double> all;
++        const double s = now_s();
++        for (auto & seq : multi) {
++            const int m = (int) seq.size();
++            llama_context * ctx = llama_init_from_model(model, cp);
++            llama_batch b = llama_batch_init(m, 0, 1);
++            for (int i = 0; i < m; ++i) {
++                b.token[i] = seq[i]; b.pos[i] = i; b.n_seq_id[i] = 1; b.seq_id[i][0] = 0; b.logits[i] = 1;
++            }
++            b.n_tokens = m;
++            if (llama_decode(ctx, b) != 0) { fprintf(stderr, "multi prefill failed\n"); return 1; }
++            for (int i = 0; i < m - 1; ++i) all.push_back(logprob_of(llama_get_logits_ith(ctx, i), n_vocab, seq[i + 1]));
++            llama_batch_free(b);
++            llama_free(ctx);
++        }
++        write_f64(p + ".multi.f64", all);
++        printf("multi: %zu sequences, %.1fs\n", multi.size(), now_s() - s);
++        llama_model_free(model);
++        llama_backend_free();
++        return 0;
++    }
++
++    // prefill
++    {
++        auto cpp = cp;
++        if (!dump.layers.empty()) {
++            cpp.cb_eval = dump_cb;
++            cpp.cb_eval_user_data = &dump;
++        }
++        llama_context * ctx = llama_init_from_model(model, cpp);
++        llama_batch b = llama_batch_init(n, 0, 1);
++        for (int i = 0; i < n; ++i) {
++            b.token[i] = toks[i]; b.pos[i] = i; b.n_seq_id[i] = 1; b.seq_id[i][0] = 0; b.logits[i] = 1;
++        }
++        b.n_tokens = n;
++        const double s = now_s();
++        if (llama_decode(ctx, b) != 0) { fprintf(stderr, "prefill failed\n"); return 1; }
++        t_pre = now_s() - s;
++        for (int i = 0; i < n - 1; ++i) pre[i] = logprob_of(llama_get_logits_ith(ctx, i), n_vocab, toks[i + 1]);
++        llama_batch_free(b);
++        llama_free(ctx);
++        write_f64(p + ".prefill.f64", pre);
++    }
++    // decode
++    if (do_decode) {
++        llama_context * ctx = llama_init_from_model(model, cp);
++        llama_batch b = llama_batch_init(1, 0, 1);
++        const double s = now_s();
++        for (int i = 0; i < n - 1; ++i) {
++            b.token[0] = toks[i]; b.pos[0] = i; b.n_seq_id[0] = 1; b.seq_id[0][0] = 0; b.logits[0] = 1;
++            b.n_tokens = 1;
++            if (llama_decode(ctx, b) != 0) { fprintf(stderr, "decode failed at %d\n", i); return 1; }
++            dec[i] = logprob_of(llama_get_logits_ith(ctx, 0), n_vocab, toks[i + 1]);
++            if ((i + 1) % 64 == 0) { fprintf(stderr, "decode %d/%d %.1fs\n", i + 1, n - 1, now_s() - s); }
++        }
++        t_dec = now_s() - s;
++        llama_batch_free(b);
++        llama_free(ctx);
++        write_f64(p + ".decode.f64", dec);
++    }
++    FILE * tf = fopen((p + ".timing.json").c_str(), "w");
++    fprintf(tf, "{\"tokens\": %d, \"threads\": %d, \"nGpuLayers\": %d, \"mmap\": %d, \"cpuMoe\": %d, \"moeCacheMib\": %ld, "
++                "\"loadSeconds\": %.3f, \"prefillSeconds\": %.3f, \"prefillTokPerSec\": %.3f, \"decodeSeconds\": %.3f, \"decodeTokPerSec\": %.3f}\n",
++            n, n_threads, n_gpu, (int) use_mmap, (int) cpu_moe, cache_mib, t_load, t_pre, n / t_pre,
++            t_dec, do_decode ? (n - 1) / t_dec : 0.0);
++    fclose(tf);
++    printf("tokens %d, vocab %d, load %.1fs, prefill %.1fs, decode %.1fs\n", n, n_vocab, t_load, t_pre, t_dec);
++    llama_model_free(model);
++    llama_backend_free();
++    return 0;
++}
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 1bd3f8d0f..b5d2aa56b 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1898,9 +1898,30 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
+     // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
+     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
+     // the experts in the MoE cache are selected by their slots
+-    ggml_tensor * res = slots == nullptr ?
+-        ggml_mul_mat_id(ctx0, w, cur_mm, ids) :
+-        ggml_mul_mat_id(ctx0, cached ? moe_cache->get_experts(w) : w, cur_mm, slots);
++    ggml_tensor * res = nullptr;
++    if (const auto * nq = model.get_nq_factor(w)) {
++        // NanoQuant factors: y = s1 * (U (V (s2 * x))), s1 is in the Q1_0 block scales of U
++        // with the MoE cache, the cached factors are selected by their slots; the misses computed from the host
++        // experts have the id -1 in slots (the matmuls skip them), so their s2 rows are read by the expert ids
++        const bool from_cache = slots != nullptr && cached;
++        ggml_tensor * v_t  = from_cache ? moe_cache->get_experts(w)      : w;
++        ggml_tensor * u_t  = from_cache ? moe_cache->get_experts(nq->u)  : nq->u;
++        ggml_tensor * s2_t = from_cache ? moe_cache->get_experts(nq->s2) : nq->s2;
++        GGML_ASSERT(v_t != nullptr && u_t != nullptr && s2_t != nullptr);
++        ggml_tensor * mm_ids  = slots != nullptr ? slots : ids;
++        ggml_tensor * row_ids = from_cache ? slots : ids;
++        ggml_tensor * s2_2d   = ggml_reshape_2d(ctx0, s2_t, s2_t->ne[0], s2_t->ne[2]);          // [n_in, n_rows]
++        ggml_tensor * ids_flat = ggml_reshape_1d(ctx0, ggml_cont(ctx0, row_ids), ggml_nelements(row_ids));
++        ggml_tensor * s2 = ggml_get_rows(ctx0, s2_2d, ids_flat);                                 // [n_in, n_expert_used*n_tokens]
++        s2 = ggml_reshape_3d(ctx0, s2, s2->ne[0], row_ids->ne[0], row_ids->ne[1]);               // [n_in, n_expert_used, n_tokens]
++        ggml_tensor * x = ggml_mul(ctx0, s2, cur_mm);                                           // cur_mm broadcasts over the experts
++        ggml_tensor * h = ggml_mul_mat_id(ctx0, v_t, x, mm_ids);                                // [rank, n_expert_used, n_tokens]
++        res = ggml_mul_mat_id(ctx0, u_t, h, mm_ids);                                            // [n_out, n_expert_used, n_tokens]
++    } else {
++        res = slots == nullptr ?
++            ggml_mul_mat_id(ctx0, w, cur_mm, ids) :
++            ggml_mul_mat_id(ctx0, cached ? moe_cache->get_experts(w) : w, cur_mm, slots);
++    }
+ 
+     if (w->type == GGML_TYPE_NVFP4) {
+         ggml_prec_set_acc(res, GGML_PREC_BF16);
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 06eb7c929..77c3be444 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2618,6 +2618,11 @@ size_t llama_model::size() const {
+     return pimpl->n_bytes;
+ }
+ 
++const llama_model::nq_factor * llama_model::get_nq_factor(const ggml_tensor * w) const {
++    const auto it = nq_factors.find(w);
++    return it == nq_factors.end() ? nullptr : &it->second;
++}
++
+ ggml_tensor * llama_model::get_w_scale(const ggml_tensor * w) const {
+     const auto it = w_scales.find(w);
+     return it == w_scales.end() ? nullptr : it->second;
+diff --git a/src/llama-model.h b/src/llama-model.h
+index eae5c6848..4f1acca13 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -828,6 +828,16 @@ struct llama_model {
+ 
+     ggml_tensor * get_w_scale(const ggml_tensor * w) const;
+ 
++    // NanoQuant factors of an expert weight: W = diag(s1) U V diag(s2), with s1 folded into the Q1_0 block scales of U
++    // the expert weight tensor itself holds V {n_in, rank, n_expert}, u is {rank, n_out, n_expert}, s2 is {n_in, 1, n_expert}
++    struct nq_factor {
++        ggml_tensor * u  = nullptr;
++        ggml_tensor * s2 = nullptr;
++    };
++    std::unordered_map<const ggml_tensor *, nq_factor> nq_factors;
++
++    const nq_factor * get_nq_factor(const ggml_tensor * w) const;
++
+     // see llama_model_set_attn_rot
+     bool attn_rot = true;
+ 
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index ba35af021..ee1926b19 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -287,12 +287,16 @@ struct moe_cache_lru {
+     }
+ };
+ 
+-// gate, up, down or gate_up, down
+-static std::vector<ggml_tensor *> llama_moe_cache_layer_experts(const llama_layer & layer) {
++// gate, up, down or gate_up, down; each NanoQuant factor V is followed by its U and s2
++static std::vector<ggml_tensor *> llama_moe_cache_layer_experts(const llama_model & model, const llama_layer & layer) {
+     std::vector<ggml_tensor *> res;
+     for (ggml_tensor * t : { layer.ffn_gate_up_exps, layer.ffn_gate_exps, layer.ffn_up_exps, layer.ffn_down_exps }) {
+         if (t != nullptr) {
+             res.push_back(t);
++            if (const auto * nq = model.get_nq_factor(t)) {
++                res.push_back(nq->u);
++                res.push_back(nq->s2);
++            }
+         }
+     }
+     return res;
+@@ -421,7 +425,7 @@ struct llama_moe_cache::impl {
+ 
+         // only cache layers that keep all of their experts in host memory, on the device the layer is assigned to
+         for (size_t il = 0; il < model.layers.size(); ++il) {
+-            auto experts = llama_moe_cache_layer_experts(model.layers[il]);
++            auto experts = llama_moe_cache_layer_experts(model, model.layers[il]);
+             if (experts.empty() || !std::all_of(experts.begin(), experts.end(), llama_moe_cache_is_host_weight)) {
+                 continue;
+             }
+@@ -560,7 +564,7 @@ struct llama_moe_cache::impl {
+             for (int32_t il : g.layers) {
+                 layer & l = layers[il];
+                 l.ig      = (int32_t) ig;
+-                l.experts = llama_moe_cache_layer_experts(model.layers[il]);
++                l.experts = llama_moe_cache_layer_experts(model, model.layers[il]);
+                 for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+                     ggml_tensor * bank   = g.banks[ip];
+                     ggml_tensor * cached = ggml_view_3d(ctx, bank, bank->ne[0], bank->ne[1], g.n_slots + n_zero, bank->nb[1], bank->nb[2], 0);
+@@ -911,6 +915,12 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+         if (experts == nullptr) {
+             return {};
+         }
++        if (const auto * nq = g.model.get_nq_factor(w)) {
++            // the factors are read from the cache together with V
++            if (pimpl->get_experts(nq->u) == nullptr || pimpl->get_experts(nq->s2) == nullptr) {
++                return {};
++            }
++        }
+         // the device of the cache must compute the matmul, else the scheduler copies the cache to another backend
+         ggml_tensor * b = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, experts->ne[0], w == layer.down_exps ? selected_experts->ne[0] : 1, selected_experts->ne[1]);
+         if (!ggml_backend_supports_op(pimpl->backend(il), ggml_mul_mat_id(ctx0, experts, b, selected_experts))) {
+diff --git a/src/models/glm5-next.cpp b/src/models/glm5-next.cpp
+index 51a26df3d..39f200317 100644
+--- a/src/models/glm5-next.cpp
++++ b/src/models/glm5-next.cpp
+@@ -163,9 +163,26 @@ void llama_model_glm5_next::load_arch_tensors(llama_model_loader & ml) {
+             layer.ffn_gate_inp    = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,    "weight", i), {n_embd, n_expert}, flags);
+             layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias",   i), {n_expert}, flags);
+ 
+-            layer.ffn_gate_exps = create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS, "weight", i), {  n_embd, n_ff_exp, n_expert}, flags);
+-            layer.ffn_down_exps = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", i), {n_ff_exp,   n_embd, n_expert}, flags);
+-            layer.ffn_up_exps   = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,   "weight", i), {  n_embd, n_ff_exp, n_expert}, flags);
++            // NanoQuant: when the file holds "<name>.nq_u", the expert weight is the factor V {n_in, rank, n_expert}
++            // and "<name>.nq_u" {rank, n_out, n_expert} and "<name>.nq_s2" {n_in, 1, n_expert} complete it
++            auto exps = [&](llm_tensor tid, int64_t n_in, int64_t n_out) -> ggml_tensor * {
++                const std::string name_u = tn(tid, "nq_u", i).str();
++                const ggml_tensor * meta_u = ml.get_tensor_meta(name_u.c_str());
++                if (meta_u == nullptr) {
++                    return create_tensor(tn(tid, "weight", i), {n_in, n_out, n_expert}, flags);
++                }
++                const int64_t rank = meta_u->ne[0];
++                ggml_tensor * v  = create_tensor(tn(tid, "weight", i), {n_in, rank,  n_expert}, flags);
++                ggml_tensor * u  = create_tensor(tn(tid, "nq_u",   i), {rank, n_out, n_expert}, flags);
++                ggml_tensor * s2 = create_tensor(tn(tid, "nq_s2",  i), {n_in, 1, n_expert}, flags);
++                if (v != nullptr) {
++                    nq_factors[v] = { u, s2 };
++                }
++                return v;
++            };
++            layer.ffn_gate_exps = exps(LLM_TENSOR_FFN_GATE_EXPS,   n_embd, n_ff_exp);
++            layer.ffn_down_exps = exps(LLM_TENSOR_FFN_DOWN_EXPS, n_ff_exp,   n_embd);
++            layer.ffn_up_exps   = exps(LLM_TENSOR_FFN_UP_EXPS,     n_embd, n_ff_exp);
+ 
+             layer.ffn_gate_shexp = create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP, "weight", i), {n_embd, n_ff_exp * n_expert_shared}, flags);
+             layer.ffn_down_shexp = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP, "weight", i), {        n_ff_exp * n_expert_shared, n_embd}, flags);
