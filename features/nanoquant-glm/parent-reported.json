@@ -7,10 +7,7 @@
   "wikitext": null,
   "wikitextNote": "word_perplexity は残っていない。未計測として扱う。",
   "tasks": [
-    { "task": "mmlu", "metric": "acc", "numFewshot": 5, "n": 228, "reported": "91.2%" },
-    { "task": "hellaswag", "metric": "acc_norm", "numFewshot": 10, "n": 4, "reported": "100%" },
-    { "task": "arc_challenge", "metric": "acc_norm", "numFewshot": 25, "n": 4, "reported": "50%" },
-    { "task": "winogrande", "metric": "acc", "numFewshot": 5, "n": 4, "reported": "75%" },
-    { "task": "truthfulqa_mc2", "metric": "acc", "numFewshot": 0, "n": 4, "reported": "83.0%" }
-  ]
+    { "task": "mmlu", "metric": "acc", "numFewshot": 5, "n": 228, "reported": "91.2%" }
+  ],
+  "tasksNote": "2026-11-23 の人の決定で、量子化後の比べは mmlu だけにした。n が 4 の hellaswag、arc_challenge、winogrande、truthfulqa_mc2 は比べに使わないので外した。"
 }

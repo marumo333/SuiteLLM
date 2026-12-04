@@ -92,8 +92,9 @@ test('16×32 の因子に足す表は、パックの機械を置き換えない'
 	assert.match(design, /## 16×32 の因子に表を足す場合/);
 	assert.match(design, /パックの契約を変えない/);
 	assert.match(design, /ゲートはこの節を見ない/);
-	assert.match(design, /学習も推論も開始しない/);
-	assert.match(design, /実行ファイルは足さない/);
+	assert.match(design, /学習はしない/);
+	assert.match(design, /順伝播は `features\/nanoquant-glm\/factor_table.py` である/);
+	assert.match(design, /ベンチマークの測定はゲートの外である/);
 	assert.match(design, /因子列はこのリポジトリへ入れない/);
 	assert.match(design, /この節ではその学習を始めない/);
 	assert.match(design, /推論の実行は PyTorch である/);
@@ -144,14 +145,21 @@ test('ランク 1408 の因子は Q1_0 の 128 要素のブロックに入る', 
 	const blockBytes = 2 + 128 / 8;
 	assert.equal(blockBytes, 18);
 	assert.equal((blockBytes * 8) / 128, 1.125);
-	const u = ((4096 * 1408) / 128) * blockBytes;
-	const v = ((1408 * 2048) / 128) * blockBytes;
-	const s2 = 2048 * 2;
-	assert.equal(u + v + s2, 1_220_608);
-	assert.equal((u + v + s2) * 36_288, 44_293_423_104);
+	const q1 = (rows, cols) => (rows * cols * blockBytes) / 128;
+	// down: 出力 4096 × 入力 2048。U は 4096×1408、V は 1408×2048、s2 は入力 2048 の F16
+	const down = q1(4096, 1408) + q1(1408, 2048) + 2048 * 2;
+	// gate と up: 出力 2048 × 入力 4096
+	const gateUp = q1(2048, 1408) + q1(1408, 4096) + 4096 * 2;
+	assert.equal(down, 1_220_608);
+	assert.equal(gateUp, 1_224_704);
+	const perExpert = down + 2 * gateUp;
+	assert.equal(perExpert, 3_670_016);
+	assert.equal(perExpert * 42 * 288, 44_392_513_536);
+	assert.equal(44_144_787_456 + 247_726_080, 44_392_513_536);
 	const requirements = readFileSync(new URL('./requirements.md', import.meta.url), 'utf8');
 	assert.match(requirements, /1408 が 128 の倍数/);
 	assert.match(requirements, /1 ブロックを 18 バイト/);
+	assert.match(requirements, /42 層 × 288 体で 44392513536 バイトとする/);
 });
 
 test('本番のパックは llama.cpp の形へ変換して公開する', () => {
@@ -159,14 +167,36 @@ test('本番のパックは llama.cpp の形へ変換して公開する', () => 
 	assert.match(design, /## 本番のパック/);
 	assert.match(design, /NQ_KEEP_NONEXPERT=1/);
 	assert.match(design, /32\.919/);
-	assert.match(design, /全層を通した比は未計測である/);
+	assert.match(design, /全層を通した比は、パックの完了のあとのモデル全体の測り/);
+	assert.match(design, /1\.776/);
 	assert.match(design, /## llama\.cpp への変換/);
 	assert.match(design, /パックは作り直さない/);
 	assert.match(design, /`Q1_0`/);
-	assert.match(design, /llama\.cpp の実物では動かしていない/);
 	assert.match(design, /素の llama\.cpp は変換後の GGUF を読めない/);
 	assert.match(design, /39,686,298,624 バイト/);
-	assert.match(design, /44,293,423,104 バイト/);
+	assert.match(design, /44,392,513,536 バイト/);
+	assert.doesNotMatch(design, /44,293,423,104/);
+	assert.match(design, /`llama\.cpp-nq\.diff`/);
+	assert.match(design, /8d60873dfb8619f2b5ed31adfbab07cccb40db5c/);
 	assert.doesNotMatch(design, /## デスクトップの推論/);
 	assert.doesNotMatch(design, /`arch` が `sm_89`/);
+});
+
+test('量子化後の比べは mmlu だけで、照合の差は記録してモデルカードに書く', () => {
+	const design = readFileSync(new URL('./design.md', import.meta.url), 'utf8');
+	const p = 0.912;
+	const n = 228;
+	const line = 2 * Math.sqrt((p * (1 - p)) / n);
+	assert.equal(Number(line.toFixed(4)), 0.0375);
+	assert.ok(p - 0.5482 > line);
+	assert.match(design, /### 測った範囲と結果/);
+	assert.match(design, /量子化後の比べは `mmlu` だけにした/);
+	assert.match(design, /`parent-reported\.json`/);
+	assert.match(design, /標準誤差の 2 倍を超えて落ちた」に当たる/);
+	assert.match(design, /照合の差を記録し、モデルカードに書く/);
+	assert.match(design, /bf16 の丸めだけでも 0\.632/);
+	assert.match(design, /`--cpu-moe`/);
+	assert.match(design, /エキスパート以外の重みは、2026-11-23 の人の決定で `Q8_0` にした/);
+	assert.match(design, /`NQ_SKIP_SCALE=1`/);
+	assert.doesNotMatch(design, /照合の差が 0\.01 以下になったあとの次のもの/);
 });

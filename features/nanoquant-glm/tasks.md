@@ -8,17 +8,16 @@
 - [x] 4096×2048 を bitsPerWeightMilli 550 で見るとランク 704、格納ビット 4423680 になることをテストする
 - [x] 復元が非有限、またはノルムが 0 のときは再構成誤差を記録しないことをテストする
 - [x] 層 3 エキスパート 0 の down_proj を `dealignai/GLM-5.3-Flash-UNCENSORED-FP8` から復元し、校正なしの ADMM で `features/nanoquant-glm/one-matrix.json` を書く。親とゲートはランク、格納ビット、有限性、solverCommit、seed、device を見る。誤差の大小は合否にしない
-- [ ] シャードを消す前に、親で lm-evaluation-harness の `wikitext` 全文と複数選択 5 タスクを `limit` 4 で測り、`features/nanoquant-glm/parent-benchmark.json` を書く。`mmlu` の `n` は 228、他の 4 タスクの `n` は 4
-- [ ] 校正 128×2048 の対角を層ごとに取り、層単位で誤差を吸収してからテンソルごとにパックする。完成ファイルがあるテンソルは飛ばす
-- [ ] 同じタスクと `limit` 4 でパックを測り、`features/nanoquant-glm/harness.json` に `word_perplexity` の `ratio` と正答率を書く
-- [ ] `ratio` が 3 を超えるか、件数 30 以上の正答率が標準誤差の 2 倍を超えて落ちたときは、許された変更を 1 つだけ適用して同じ入力で測り直す。3 回で止め、`features/nanoquant-glm/quality.json` に残す。この `limit` で件数 30 以上になる複数選択は `mmlu` だけである
-- [ ] 4060 が見えている状態で `binary_kernels` を `sm_89` だけに作り、`wikitext` の先頭文書で prefill と decode の対数尤度の差を `features/nanoquant-glm/kernel-check.json` に書く
+- [x] `mmlu` の 228 問で、親の 0.912 からの落ちが標準誤差の 2 倍を超えたことを記録する。2026-11-23 の人の決定で、許された変更も測り直しも入れず、値を添えて公開の準備に進む。`quality.json` は書かない
 - [x] エキスパートの行列を bitsPerWeightMilli 1043 で見るとランク 1408、格納ビット 8749056 になり、1408 が 128 の倍数で `Q1_0` の 1 ブロックが 18 バイトになることをテストする
-- [ ] 本番のパック（`pack-e1408`）を層 44 と出力層まで終え、モデル全体の測りで全層を通した perplexity の比を読む
-- [ ] .nq と親のシャードから GGUF へ変換する。U と V は `Q1_0`（符号は反転、s1 は U のブロックのスケール）、s2 は別のテンソル。エキスパート以外を BF16 にするか 8 bit の型にするかを決める
-- [ ] llama.cpp に U、V、s2 の読み込み、2 回の積への置き換え、エキスパートのキャッシュの拡張を足し、ビルドする。改造した版の置き場所を決める
-- [ ] `wikitext` の先頭文書で、llama.cpp の prefill と decode の対数尤度を PyTorch の因子積と比べ、`features/nanoquant-glm/kernel-check.json` に書く
-- [ ] 照合の差が 0.01 以下のとき、人の確認のあと、GGUF、変換の手順、改造した llama.cpp の版、モデルカードを `marumo333/GLM-5.3-Flash-UNCENSORED-NanoQuant` に上げる
+- [x] 本番のパック（`pack-e1408`）を層 44 と出力層まで終え、モデル全体の測りで全層を通した perplexity の比を読む
+- [x] .nq と親のシャードから GGUF へ変換する。U と V は `Q1_0`（符号は反転、s1 は U のブロックのスケール）、s2 は別のテンソル。エキスパート以外を BF16 にするか 8 bit の型にするかを決める（8 bit の型に決めた）
+- [x] llama.cpp に U、V、s2 の読み込み、2 回の積への置き換え、エキスパートのキャッシュの拡張を足し、ビルドする。改造した版は `8d60873` からの差分 `llama.cpp-nq.diff` として公開物に入れる
+- [x] `wikitext` の先頭文書で、llama.cpp の prefill と decode の対数尤度を PyTorch の因子積と比べ、`features/nanoquant-glm/records/kernel-check.json` に書く
+- [x] GGUF で `mmlu` を 1,026 問（57 科目 × 18 問）測り、親の値と親のモデルカードの値と比べる。prefill と decode の tok/s を測る。記録は `records/mmlu.json` と `records/speed.json`
+- [x] 公開の束を作る。説明書きを直して変換し直した GGUF、変換の手順、改造した llama.cpp の差分、照合・`mmlu`・速さの記録、モデルカード（照合の差と測った値を書く）
+- [x] 校正に使っていない文（`wikitext` の test の文書 0）で親と比べ、よく使うエキスパートを親に戻す試し、層の帯・行列の種類・経路の固定の走査、1 層の試し（B と D の前半）、公開の REAP-50 の一覧を当てた確かめを測り、`features/nanoquant-glm/records/` に残す
+- 公開の束を `marumo333/GLM-5.3-Flash-UNCENSORED-NanoQuant` に上げる行は、2026-12-04 の人の決定でやめた。Hugging Face には上げていない。重みは消した
 
 ## 設計
 
@@ -31,6 +30,11 @@
 - [x] 校正は WikiText-2 train の 128×2048 を、隠れ状態 2GiB とエキスパート 32 体の FP32 で層ごとに流す
 - [x] 誤差の吸収は論文の学習率 1e-4、バッチ 4、8 エポックで、まだ分解していない重みだけを更新する
 - [x] 量子化後は lm-evaluation-harness の `wikitext` と複数選択 5 タスクで親とパックを比べる。生成とエージェントの公式表はこの機械では測らない
+- [x] 2026-11-23: 量子化後の比べは `mmlu` だけ（1,026 問と 228 問）。`wikitext` と `n` 4 の 4 タスクは測らない。親は `parent-reported.json` の報告値
+- [x] 2026-11-23: 照合の 0.01 は bf16 の丸めだけでも超える。公開の条件を、照合の差を記録してモデルカードに書くことに変える
+- [x] エキスパート以外は `Q8_0`。推論は CUDA の版で `-ngl 99`、`--cpu-moe`、エキスパートのキャッシュ 5120 MiB
+- [x] スケール調整は省いたまま。パックは作り直さない
+- [x] 2026-12-04: GLM はここで区切る。失敗と検証の記録を PR に残し、重み（親のシャード、GGUF、パックの因子）は消す。品質の節の条件に当たったが、変更を入れた測り直しはしない
 - [x] VRAM に常時載せるのはエキスパート以外の因子と残すテンソルで、空きに直近のエキスパートを置く
 - [x] 品質が悪いとき変えてよいのは γ、エキスパートのビット、校正本数の 1 つで、3 回で止める
 - [x] 複数選択の `limit` は 4。`mmlu` の `n` は 228。他の 4 タスクの `n` は 4 で、やり直しの条件には入らない
