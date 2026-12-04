@@ -1,0 +1,117 @@
+{
+ "source": "nanoquant-work/llamacpp-conv/release/records/speed.json",
+ "settings": "CUDA build, ngl 99 + cpu-moe, MoE cache 5120 MiB, 12 threads, ubatch 512",
+ "environment": "WSL2 Ubuntu 24.04 (memory 56 GB in .wslconfig), RTX 5060 Ti 16 GB, RAM 64 GB; the GGUF on the Windows NTFS drive read over /mnt/c (9P)",
+ "notMeasured": [
+  "native Windows",
+  "native Linux on ext4"
+ ],
+ "speed-nommap-512": {
+  "tokens": 512,
+  "threads": 12,
+  "nGpuLayers": 99,
+  "mmap": 0,
+  "cpuMoe": 1,
+  "moeCacheMib": 5120,
+  "loadSeconds": 269.758,
+  "prefillSeconds": 6.318,
+  "prefillTokPerSec": 81.04,
+  "decodeSeconds": 49.307,
+  "decodeTokPerSec": 10.364
+ },
+ "speed-mmap-cold": null,
+ "speed-mmap-warm": null,
+ "sweep-t12-c5120": {
+  "tokens": 512,
+  "threads": 12,
+  "nGpuLayers": 99,
+  "mmap": 0,
+  "cpuMoe": 1,
+  "moeCacheMib": 5120,
+  "loadSeconds": 267.622,
+  "prefillSeconds": 6.258,
+  "prefillTokPerSec": 81.817,
+  "decodeSeconds": 51.91,
+  "decodeTokPerSec": 9.844
+ },
+ "sweep-t12-c4096": {
+  "tokens": 512,
+  "threads": 12,
+  "nGpuLayers": 99,
+  "mmap": 0,
+  "cpuMoe": 1,
+  "moeCacheMib": 4096,
+  "loadSeconds": 302.436,
+  "prefillSeconds": 6.434,
+  "prefillTokPerSec": 79.573,
+  "decodeSeconds": 54.363,
+  "decodeTokPerSec": 9.4
+ },
+ "sweep-t16-c4096": {
+  "tokens": 512,
+  "threads": 16,
+  "nGpuLayers": 99,
+  "mmap": 0,
+  "cpuMoe": 1,
+  "moeCacheMib": 4096,
+  "loadSeconds": 274.047,
+  "prefillSeconds": 6.407,
+  "prefillTokPerSec": 79.911,
+  "decodeSeconds": 53.899,
+  "decodeTokPerSec": 9.481
+ },
+ "summary": {
+  "nommap512": {
+   "tokens": 512,
+   "threads": 12,
+   "nGpuLayers": 99,
+   "mmap": 0,
+   "cpuMoe": 1,
+   "moeCacheMib": 5120,
+   "loadSeconds": 269.758,
+   "prefillSeconds": 6.318,
+   "prefillTokPerSec": 81.04,
+   "decodeSeconds": 49.307,
+   "decodeTokPerSec": 10.364
+  },
+  "nommap512RssKb": 45009664,
+  "nommap512VramPeakMiB": 14997,
+  "nommap32": {
+   "tokens": 32,
+   "threads": 12,
+   "nGpuLayers": 99,
+   "mmap": 0,
+   "cpuMoe": 1,
+   "moeCacheMib": 5120,
+   "loadSeconds": 263.579,
+   "prefillSeconds": 2.744,
+   "prefillTokPerSec": 11.663,
+   "decodeSeconds": 3.546,
+   "decodeTokPerSec": 8.741
+  },
+  "nommap32RssKb": 44752768,
+  "nommap32VramPeakMiB": 14552,
+  "llamaServerLoadSeconds": {
+   "genCheckServer": 280.3,
+   "secondServer": 289.6,
+   "source": "server log time stamps, load_model start to model loaded; the first log was seen live, the second is runs/server-second.log"
+  },
+  "ddRead": {
+   "bytes": 54163174656,
+   "seconds": 204.891,
+   "MBps": 264,
+   "path": "/mnt/c (9P) from WSL2"
+  },
+  "loadBreakdownEstimate": "of the 263-270 s load with --no-mmap, about 205 s is reading the file over 9P (dd) and about 60 s is the rest (estimate; reading and processing can overlap)",
+  "mmapCold": {
+   "note": "WSL page cache dropped as root; stopped by hand after 6.5 min",
+   "first": "21:39:40 used=1853 avail=54388 rssMiB=482",
+   "last": "21:46:11 used=1874 avail=54367 rssMiB=10254",
+   "rssGrowthMiBps": 25.0,
+   "projected": "over 30 min to touch the whole file (estimate)"
+  },
+  "mmapWarm": null,
+  "mmapWarmNote": "not measured: the cold run did not finish",
+  "windowsFileCacheDropped": false
+ }
+}

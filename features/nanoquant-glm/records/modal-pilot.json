@@ -1,0 +1,199 @@
+{
+ "source": "nanoquant-work/llamacpp-conv/release/records/modal-pilot.json",
+ "verifyA100": {
+  "tag": "wt0",
+  "gpu": "GPU 0: NVIDIA A100-SXM4-80GB\n",
+  "exit": 0,
+  "wallSeconds": 98.8,
+  "vram": {
+   "peakMiB": 52037,
+   "totalMiB": 81920
+  },
+  "timing": "{\"tokens\": 1327, \"threads\": 8, \"nGpuLayers\": 99, \"mmap\": 0, \"cpuMoe\": 0, \"moeCacheMib\": 0, \"loadSeconds\": 64.628, \"prefillSeconds\": 2.068, \"prefillTokPerSec\": 641.663, \"decodeSeconds\": 29.041, \"decodeTokPerSec\": 45.660}\n"
+ },
+ "verifyA100Compare": {
+  "vsReference": {
+   "label": "modal-a100",
+   "ref": "runs\\ref-wt0-abc.json",
+   "llama": "runs\\modal-a100-wt0",
+   "vs": {
+    "fp32": {
+     "prefill": {
+      "name": "(a) 丸めなし",
+      "maxAbs": 1.7059331967636417,
+      "meanAbs": 0.050155445925250515,
+      "argmax": 11,
+      "refMeanNll": 2.1135777180771806,
+      "deltaMeanNll": -0.002025645421034117
+     },
+     "decode": {
+      "name": "(a) 丸めなし",
+      "maxAbs": 1.2187484279069825,
+      "meanAbs": 0.046837430543544285,
+      "argmax": 10,
+      "refMeanNll": 2.1135777180771806,
+      "deltaMeanNll": 0.00019598793427189065
+     }
+    },
+    "fp32+w8": {
+     "prefill": {
+      "name": "(b) 非エキスパート重み Q8_0",
+      "maxAbs": 1.6308945224083446,
+      "meanAbs": 0.04917302495647291,
+      "argmax": 14,
+      "refMeanNll": 2.1193210501140447,
+      "deltaMeanNll": -0.007768977457898174
+     },
+     "decode": {
+      "name": "(b) 非エキスパート重み Q8_0",
+      "maxAbs": 0.8886241367662313,
+      "meanAbs": 0.03686941022818134,
+      "argmax": 1,
+      "refMeanNll": 2.1193210501140447,
+      "deltaMeanNll": -0.005547344102592167
+     }
+    },
+    "q8+w8+a8": {
+     "prefill": {
+      "name": "(c) (b)+活性 8 bit",
+      "maxAbs": 1.8579214526797454,
+      "meanAbs": 0.052015430719107816,
+      "argmax": 1,
+      "refMeanNll": 2.1157480896369902,
+      "deltaMeanNll": -0.004196016980843709
+     },
+     "decode": {
+      "name": "(c) (b)+活性 8 bit",
+      "maxAbs": 0.9414478119776835,
+      "meanAbs": 0.0387968704728286,
+      "argmax": 3,
+      "refMeanNll": 2.1157480896369902,
+      "deltaMeanNll": -0.001974383625537701
+     }
+    },
+    "q8": {
+     "prefill": {
+      "name": "q8",
+      "maxAbs": 1.9935417291456226,
+      "meanAbs": 0.05009422250791581,
+      "argmax": 11,
+      "refMeanNll": 2.1130977690633608,
+      "deltaMeanNll": -0.0015456964072142476
+     },
+     "decode": {
+      "name": "q8",
+      "maxAbs": 1.451992868197542,
+      "meanAbs": 0.045234039518268834,
+      "argmax": 11,
+      "refMeanNll": 2.1130977690633608,
+      "deltaMeanNll": 0.0006759369480917599
+     }
+    },
+    "bf16": {
+     "prefill": {
+      "name": "bf16",
+      "maxAbs": 1.8684403666315532,
+      "meanAbs": 0.05088733359137085,
+      "argmax": 11,
+      "refMeanNll": 2.1148683425386983,
+      "deltaMeanNll": -0.0033162698825517367
+     },
+     "decode": {
+      "name": "bf16",
+      "maxAbs": 1.3268915056834727,
+      "meanAbs": 0.04828344967353038,
+      "argmax": 11,
+      "refMeanNll": 2.1148683425386983,
+      "deltaMeanNll": -0.0010946365272457292
+     }
+    }
+   },
+   "prefillTokens": 1326,
+   "prefillMeanNll": 2.1115520726561465,
+   "prefillFinite": true,
+   "decodeTokens": 1326,
+   "decodeMeanNll": 2.1137737060114525,
+   "decodeFinite": true,
+   "prefillVsDecode": {
+    "maxAbs": 2.149498694725568,
+    "meanAbs": 0.053806153854440646
+   }
+  },
+  "vsLocalCuda": {
+   "a": "runs\\modal-a100-wt0",
+   "b": "runs\\cuda-wt0-ngl99-mmap0-moe1-cache0",
+   "prefill": {
+    "tokens": 1326,
+    "maxAbs": 1.7669714159555978,
+    "meanAbs": 0.053257195917147844,
+    "meanNllA": 2.1115520726561465,
+    "meanNllB": 2.120320184085064,
+    "deltaMeanNll": -0.008768111428917535
+   },
+   "decode": {
+    "tokens": 1326,
+    "maxAbs": 0.9759262628376142,
+    "meanAbs": 0.041767551300321115,
+    "meanNllA": 2.1137737060114525,
+    "meanNllB": 2.1191983890499713,
+    "deltaMeanNll": -0.0054246830385187295
+   }
+  }
+ },
+ "terminalBenchPilot": {
+  "harness": "harbor, 3 Terminal-Bench 2.1 tasks, agent claude-code (see result.json), llama-server on a Modal A100",
+  "result": {
+   "schema_version": 1,
+   "id": "1afec5f8-d8bf-4994-a4da-2b892ea93c9c",
+   "started_at": "2026-11-23T19:35:05.622764",
+   "updated_at": "2026-11-23T19:41:21.562148",
+   "finished_at": "2026-11-23T19:41:21.562148",
+   "n_total_trials": 3,
+   "stats": {
+    "n_completed_trials": 3,
+    "n_errored_trials": 3,
+    "n_running_trials": 0,
+    "n_pending_trials": 0,
+    "n_cancelled_trials": 0,
+    "n_retries": 0,
+    "evals": {
+     "claude-code__glm53flash-nq__tasks": {
+      "n_trials": 0,
+      "n_errors": 3,
+      "metrics": [],
+      "pass_at_k": {},
+      "reward_stats": {},
+      "exception_stats": {
+       "AgentSetupTimeoutError": [
+        "configure-git-webserver__VKb8WLN"
+       ],
+       "RewardFileNotFoundError": [
+        "fix-git__8KzbX9k",
+        "raman-fitting__Hj9DHSM"
+       ]
+      }
+     }
+    },
+    "n_input_tokens": 38593,
+    "n_cache_tokens": 0,
+    "n_output_tokens": 54,
+    "cost_usd": 0.19431500000000002
+   }
+  },
+  "trials": {
+   "configure-git-webserver__VKb8WLN": {
+    "reward": null,
+    "exception": "harbor.trial.errors.AgentSetupTimeoutError: Agent setup timed out after 360.0 seconds"
+   },
+   "fix-git__8KzbX9k": {
+    "reward": null,
+    "exception": "harbor.verifier.verifier.RewardFileNotFoundError: No reward file found at runs\\tb21-pilot\\pilot3\\fix-git__8KzbX9k\\verifier\\reward.txt or runs\\tb21-pilot\\pilot3\\fix-git__8KzbX9k\\verifier\\reward.json"
+   },
+   "raman-fitting__Hj9DHSM": {
+    "reward": null,
+    "exception": "harbor.verifier.verifier.RewardFileNotFoundError: No reward file found at runs\\tb21-pilot\\pilot3\\raman-fitting__Hj9DHSM\\verifier\\reward.txt or runs\\tb21-pilot\\pilot3\\raman-fitting__Hj9DHSM\\verifier\\reward.json"
+   }
+  },
+  "note": "All 3 trials errored (1 agent setup timeout, 2 without a reward file); no task was scored, so this is not a score of the model. A direct request with the same kind of prompt returned broken text (tb-repro.json). cost_usd in result.json is harbor's token-price estimate, not the Modal bill."
+ }
+}

@@ -1,0 +1,27 @@
+{
+ "source": {
+  "parquet": "data/wikitext-2-raw-v1-test.parquet",
+  "docIndex": 0,
+  "column": "page",
+  "textSha256": "3819a7a5cce5c686b3c322ab01f2dda3bf772985ad381b8c61ec792ad9cdbe9b"
+ },
+ "tokens": 1327,
+ "seconds": 780.9,
+ "vsParent": {
+  "fp32": {
+   "tokens": 1326,
+   "top1Agreement": 0.6757164404223228,
+   "klMean": 1.2013898552831035,
+   "klMedian": 0.2304054314840969,
+   "klP99": 10.59222640034354,
+   "klP999": 14.501636256624396,
+   "klMax": 15.122581925608957,
+   "meanNllParent": 0.9331387670019566,
+   "meanNll": 2.113577718077181,
+   "pplParent": 2.54247690927591,
+   "ppl": 8.277804018605766,
+   "pplRatio": 3.2558030275143226
+  }
+ },
+ "note": "Parent = the FP8 parent's experts dequantized to fp32; pack = the .nq factor product in fp32; the non-expert weights are the parent's in both. One document (WikiText-2 test, document 0)."
+}
