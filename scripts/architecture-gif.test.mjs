@@ -38,28 +38,20 @@ function gifFrames(buf) {
 	return frames;
 }
 
-test('破線のあるアーキテクチャ図は自己改善図と同じ 8 フレームで流れる', () => {
-	const animated = ['self-improve-flow', 'runtime-overview', 'review-overview', 'host-entry-as-is-to-be'];
-	for (const name of animated) {
+test('量子化の図は破線を 8 フレームで流す', () => {
+	const names = ['quant-factor', 'quant-pack', 'quant-infer'];
+	for (const name of names) {
 		const buf = readFileSync(join(ROOT, 'docs/architecture', `${name}.gif`));
 		assert.equal(gifFrames(buf), 8, name);
 	}
-	const audit = readFileSync(join(ROOT, 'docs/architecture/audit-overview.gif'));
-	assert.equal(gifFrames(audit), 1, '監査図の辺は実線だけなので動かない');
 });
 
-test('アーキテクチャ図は README の欄に収まる', () => {
-	const names = [
-		'self-improve-flow',
-		'runtime-overview',
-		'review-overview',
-		'host-entry-as-is-to-be',
-		'audit-overview'
-	];
+test('量子化の図は README の欄に収まる', () => {
+	const names = ['quant-factor', 'quant-pack', 'quant-infer'];
 	for (const name of names) {
 		const buf = readFileSync(join(ROOT, 'docs/architecture', `${name}.gif`));
 		const w = buf.readUInt16LE(6);
 		const h = buf.readUInt16LE(8);
-		assert.ok(w <= 920 && h <= 800, `${name} は ${w}x${h}`);
+		assert.ok(w >= 640 && w <= 920 && h >= 360 && h <= 800, `${name} は ${w}x${h}`);
 	}
 });

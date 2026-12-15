@@ -1,0 +1,9 @@
+%% 推論の積。レイアウトした gif と文言を揃える。
+flowchart LR
+  X["入力 x"] --> S2["s2 を掛ける"]
+  S2 --> V["V。要素は +1 か -1"]
+  V --> U["U。要素は +1 か -1"]
+  U --> Y["出力 y"]
+  Y --> M["2 回の mul_mat_id。差分は llama.cpp-nq.diff"]
+  M --> R["--cpu-moe。キャッシュ 5120 MiB。-ngl 99"]
+  R -.-> N["素の llama.cpp は読めない"]

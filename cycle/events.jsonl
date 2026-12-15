@@ -10,3 +10,4 @@
 {"t":"2026-11-23T02:24:01.110Z","type":"cycle_open","cycle":"C-0004","source":"after-merge","from":"C-0003"}
 {"t":"2026-12-04T13:47:51.558Z","type":"human_approved","cycle":"C-0004","merge_sha":"def11ef66b44dcd66fe9710f69ac9627573a466c","pr":"4"}
 {"t":"2026-12-04T13:47:51.568Z","type":"cycle_open","cycle":"C-0005","source":"after-merge","from":"C-0004"}
+{"t":"2026-12-15T07:39:09.014Z","type":"node_state","cycle":"C-0005","node":"skill:harness-api-budget","state":"used"}
