@@ -11,6 +11,26 @@
 
 本番のパックは、ルーティングされるエキスパートだけをランク 1408（実効 1.04296875 bit）で分解し、それ以外は親の型から取り `Q8_0` にした。2026-11-23 に埋め込み、層 0 から 44、出力層まで終えている。推論は llama.cpp のコミット `8d60873dfb8619f2b5ed31adfbab07cccb40db5c` に [`features/nanoquant-glm/release/llama.cpp-nq.diff`](features/nanoquant-glm/release/llama.cpp-nq.diff) を当てた版で行う。素の llama.cpp は変換後の GGUF を読めない。GGUF は 54,163,174,880 バイト（1,635 テンソル）だった。
 
+図の正は [`docs/architecture/quant-factor.mmd`](docs/architecture/quant-factor.mmd) ほか。README には画像だけを出す。実線は進む段、破線は外した段である。
+
+### 1枚の分解
+
+ルーティングされるエキスパートの 1 行列を、ランク 1408 の +1 と -1、および行と列の尺度に分ける。エキスパート以外は分解しない。
+
+![1枚の分解](docs/architecture/quant-factor.gif)
+
+### 本番のパック
+
+校正は WikiText-2 の 64 本。エキスパートだけを分解し、GGUF では U と V を Q1_0、s2 を F16、ほかの 2 次元を Q8_0 にする。スケール調整は省く。
+
+![本番のパック](docs/architecture/quant-pack.gif)
+
+### 推論の積
+
+入力に s2 を掛け、V と U の 2 回の積で戻す。読むのは `llama.cpp-nq.diff` を当てた llama.cpp である。
+
+![推論の積](docs/architecture/quant-infer.gif)
+
 `mmlu` の 5-shot は、記録 [`features/nanoquant-glm/records/mmlu.json`](features/nanoquant-glm/records/mmlu.json) の正答率を設計が丸めた値で、1,026 問が 0.5643、各科目の先頭 4 問を集めた 228 問が 0.5482 である。228 問の親の報告値は [`features/nanoquant-glm/parent-reported.json`](features/nanoquant-glm/parent-reported.json) の 91.2% で、差は設計の品質の線（標準誤差の 2 倍）を超えている。校正に使っていない文では perplexity の比が 3 を超え、生成は繰り返しや崩れた文に落ちる。コード、エージェント、道具の呼び出しには使えない。数値の出典と切り分けは [`features/nanoquant-glm/design.md`](features/nanoquant-glm/design.md) の「結果と区切り」。公開用の下書きは [`features/nanoquant-glm/release/MODEL_CARD.md`](features/nanoquant-glm/release/MODEL_CARD.md)。
 
 2026-12-04 の人の決定で、GLM はここで区切った。公開先 `marumo333/GLM-5.3-Flash-UNCENSORED-NanoQuant` には上げていない。親のシャード、パック、GGUF は消した。残るのは設計、振る舞い、テスト、測定の記録、公開物の下書きである。重みを消したので、上の測りは手元では再現できない。親チェックポイントは Hugging Face から取り直せる。パックの因子を作り直す計算は、設計の見積もりで約 1 週間である。品質の線に当たったあとの測り直しはしない。
@@ -63,15 +83,11 @@ pnpm opa:gate
 
 ## アーキテクチャ
 
-このハーネスは席、ゲート、cycle で回る。入力は人間の依頼と `features/<slug>/` の振る舞いである。実行は席、token効率化は code-mode と packet、品質ゲートは hooks と OPA と feature-gate、成果は振る舞いのテストと `docs/decisions/` と policy、フィードバックは次の cycle である。監査の主体は親である。モデル ID は指定しない。Uber の Gateway や艦隊は置かない。feature-gate は OPA の判定と契約とレビュー上限を実行する。canon の一覧は opa test が見る。差分の被覆には使わない。正本へは書かない。
-
-図は [`docs/architecture/`](docs/architecture/) のアーキテクチャ概要。実線は実行、破線は条件付きか判定のみ。編集する正は同ディレクトリの mermaid（[`review-overview.mmd`](docs/architecture/review-overview.mmd) ほか）。README には画像だけを出す。
+このハーネスは席、ゲート、cycle で回る。入力は人間の依頼と `features/<slug>/` の振る舞いである。実行は席、token効率化は code-mode と packet、品質ゲートは hooks と OPA と feature-gate、成果は振る舞いのテストと `docs/decisions/` と policy、フィードバックは次の cycle である。監査の主体は親である。モデル ID は指定しない。Uber の Gateway や艦隊は置かない。feature-gate は OPA の判定と契約とレビュー上限を実行する。canon の一覧は opa test が見る。差分の被覆には使わない。正本へは書かない。量子化の図は上の 3 枚である。
 
 ### 入口
 
-以前の契約は製品スラッグを名指し、動く入口は Cursor だけだった。いまは、クラウドの起動が git clone のあと初期化する。三つの入口は同じ `AGENTS.md` を読む。実行はホストの既定。プロバイダとモデルは聞かない。
-
-![入口の以前といま](docs/architecture/host-entry-as-is-to-be.gif)
+クラウドの起動は git clone のあと初期化する。三つの入口は同じ `AGENTS.md` を読む。実行はホストの既定。プロバイダとモデルは聞かない。
 
 ### モデルとレビュー
 
@@ -81,15 +97,11 @@ pnpm opa:gate
 
 実行の一覧は Cursor のクラウド実行面で見る。このリポジトリは席の許可とゲートである。数十体を `packet.rego` の席にはしない。根拠は [モデルの層と並列実行](docs/multi-agent-and-pins.md)。
 
-![モデルとレビュー](docs/architecture/review-overview.gif)
-
 ### 監査
 
 受付、計画確認、重ならないスライスは同時、重なるファイルは親、契約と feature-gate、公開、の順で進む。完成は 1 本の PR。
 必須の辺は無い。検証用の subagent は出さない。
 feature-gate は判定であり、正本へは書かない。正本へ入るのは人間のマージだけ。
-
-![監査](docs/architecture/audit-overview.gif)
 
 ### ランタイム
 
@@ -97,13 +109,9 @@ feature-gate は判定であり、正本へは書かない。正本へ入るの�
 hooks を踏むのは実装の commit。feature-gate は判定であり、正本へは書かない。
 `packet.canon` の deny は `cycle-record` が dispatch を書くときに評価する。
 
-![ランタイム](docs/architecture/runtime-overview.gif)
-
 ### 再起的自己改善
 
 人間のマージが点火する。`cycle-after-merge` は承認を記録し、次の cycle を開く。Feature 票は作らない。エージェントは自動起動しない。人が残す判断は `docs/decisions/` と `features/<slug>/` である。
-
-![再起的自己改善](docs/architecture/self-improve-flow.gif)
 
 ## 構成
 

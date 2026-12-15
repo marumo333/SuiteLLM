@@ -56,15 +56,23 @@ test('README はアーキテクチャ概要の画像だけを示し、mermaid �
 	assert.doesNotMatch(readme, /正本倉庫/);
 	assert.doesNotMatch(readme, /出荷/);
 	assert.doesNotMatch(readme, /原料/);
-	assert.match(readme, /docs\/architecture\/review-overview\.gif/);
-	assert.match(readme, /docs\/architecture\/audit-overview\.gif/);
-	assert.match(readme, /docs\/architecture\/runtime-overview\.gif/);
-	assert.match(readme, /docs\/architecture\/self-improve-flow\.gif/);
+	assert.match(readme, /docs\/architecture\/quant-factor\.gif/);
+	assert.match(readme, /docs\/architecture\/quant-pack\.gif/);
+	assert.match(readme, /docs\/architecture\/quant-infer\.gif/);
+	assert.match(readme, /### 1枚の分解/);
+	assert.match(readme, /### 本番のパック/);
+	assert.match(readme, /### 推論の積/);
+	assert.doesNotMatch(readme, /docs\/architecture\/review-overview\.gif/);
+	assert.doesNotMatch(readme, /docs\/architecture\/audit-overview\.gif/);
+	assert.doesNotMatch(readme, /docs\/architecture\/runtime-overview\.gif/);
+	assert.doesNotMatch(readme, /docs\/architecture\/self-improve-flow\.gif/);
+	assert.doesNotMatch(readme, /docs\/architecture\/host-entry-as-is-to-be\.gif/);
 	assert.doesNotMatch(readme, /docs\/architecture\/review-overview\.png/);
 	assert.doesNotMatch(readme, /docs\/architecture\/audit-overview\.png/);
 	assert.doesNotMatch(readme, /docs\/architecture\/runtime-overview\.png/);
 	assert.doesNotMatch(readme, /docs\/architecture\/self-improve-flow\.png/);
-	assert.match(readme, /docs\/architecture\/review-overview\.mmd/);
+	assert.match(readme, /docs\/architecture\/quant-factor\.mmd/);
+	assert.doesNotMatch(readme, /docs\/architecture\/review-overview\.mmd/);
 	assert.doesNotMatch(readme, /```mermaid/);
 	assert.doesNotMatch(readme, /下記 mermaid/);
 	assert.doesNotMatch(readme, /self-improve-overview\.png/);
@@ -76,12 +84,11 @@ test('README はアーキテクチャ概要の画像だけを示し、mermaid �
 	assert.doesNotMatch(readme, /次 Feature/);
 	assert.doesNotMatch(readme, /harness-grow/);
 	const sources = [
-		'docs/architecture/review-overview.mmd',
-		'docs/architecture/audit-overview.mmd',
-		'docs/architecture/runtime-overview.mmd',
-		'docs/architecture/self-improve-flow.mmd'
+		'docs/architecture/quant-factor.mmd',
+		'docs/architecture/quant-pack.mmd',
+		'docs/architecture/quant-infer.mmd'
 	].map((rel) => readFileSync(join(ROOT, rel), 'utf8'));
-	assert.equal(sources.length, 4);
+	assert.equal(sources.length, 3);
 	for (const fence of sources) {
 		assert.doesNotMatch(fence, /Feature proposed/);
 		assert.doesNotMatch(fence, /Feature YAML/);
@@ -94,38 +101,34 @@ test('README はアーキテクチャ概要の画像だけを示し、mermaid �
 		assert.doesNotMatch(fence, /HG --> CanonOut/);
 	}
 	assert.ok(
-		sources.some((b) => /直す/.test(b) && /検討/.test(b) && /記録/.test(b) && /却下/.test(b) && /tsc --noEmit/.test(b) && /OPA判定/.test(b) && !/被覆/.test(b)),
-		'モデル図は4分類と noEmit と OPA判定を含む'
+		sources.some((b) => /ランク 1408/.test(b) && /s1/.test(b) && /s2/.test(b) && /\+1 か -1/.test(b) && /エキスパート以外は分解しない/.test(b)),
+		'分解図はランク 1408 と尺度と、分解しない範囲を含む'
 	);
 	assert.ok(
 		sources.some(
 			(b) =>
-				/監査/.test(b) &&
-				/token効率化/.test(b) &&
-				/契約と feature-gate/.test(b) &&
-				/HM --> warehouse/.test(b) &&
-				!/AR --> VR/.test(b)
+				/WikiText-2/.test(b) &&
+				/64 本/.test(b) &&
+				/Q1_0/.test(b) &&
+				/Q8_0/.test(b) &&
+				/F16/.test(b) &&
+				/スケール調整は省く/.test(b) &&
+				/重みは消した/.test(b)
 		),
-		'監査図は契約と人間マージを含み、レビュー周の辺を含まない'
+		'パック図は校正と GGUF の型と、省いた段と、消した重みを含む'
 	);
 	assert.ok(
 		sources.some(
 			(b) =>
-				/検証は親。重なるファイルも親/.test(b) &&
-				/重ならないスライスはホストの既定/.test(b) &&
-				/IMP --> Hook/.test(b) &&
-				/判定のみ/.test(b) &&
-				/cycle-record/.test(b) &&
-				/Rec --> Packet/.test(b) &&
-				!/Gate -.->\|"判定のみ"\| Packet/.test(b)
+				/mul_mat_id/.test(b) &&
+				/llama\.cpp-nq\.diff/.test(b) &&
+				/--cpu-moe/.test(b) &&
+				/5120/.test(b) &&
+				/素の llama\.cpp は読めない/.test(b)
 		),
-		'ランタイム図は feature-gate を判定のみにし、packet deny は cycle-record が評価する'
+		'推論図は 2 回の積と、改造した llama.cpp と、読めない素の版を含む'
 	);
 	assert.doesNotMatch(readme, /canon 変更のゲート/);
 	assert.equal(sources.some((b) => /CT --> FG/.test(b)), false);
-	assert.ok(
-		sources.some((b) => /cycle-after-merge/.test(b) && /エージェントは自動起動しない/.test(b) && /次の cycle/.test(b) && /Feature 票は作らない/.test(b)),
-		'自己改善図は cycle-after-merge と次の cycle と自動起動しないを含む'
-	);
-	assert.ok(sources.some((b) => /features\/slug/.test(b) && /docs\/decisions/.test(b)), '正本のラベルは features/slug と docs/decisions');
+	assert.equal(sources.some((b) => /cycle-after-merge/.test(b)), false);
 });
